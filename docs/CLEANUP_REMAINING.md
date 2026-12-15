@@ -24,27 +24,42 @@ reduction is not an established forecast. File size and test count cannot prove
 redundancy, and stronger tests can increase total lines while simplifying production
 code.
 
+## Local checkpoint at `233c0ca`
+
+The SDK moves the matched Xorb chunk table into the upload session. The
+borrowed lookup API remains available. A regression test checks allocation
+identity and the selected chunk index. The SDK diff adds 10 production lines
+and six test lines. Protocol fixture consolidation removes 535 net test lines.
+No throughput or peak-memory improvement was measured.
+
+With test debug information disabled, `cargo test --locked -p sdx -p
+shardline-hub-api -p shardline-server --lib` passed 319 SDK, 609 Hub and
+3,090 server tests, with 28 server tests ignored. The separate locked
+`data_integrity` target passed the 23 scenarios calling `upload_oci_config`
+and both one-byte append/prepend cases. Formatting passed in both workspaces.
+These local runs did not require a live PostgreSQL or MinIO fixture and do
+not establish integrated qualification.
+
 ## Prioritized work
 
 1. **Close qualification gaps.** The latest full contributor checkpoint passed
    8,098 selected tests at `99bde68e`. Required PostgreSQL index qualification
    passed 813 tests at `df0d63fd`; PostgreSQL/MinIO qualification passed all
    157 integration cases and three additional copy-integrity cases at `df0d63fd`.
-   See `BENCHMARKS.md` for commands, frozen sources and limits. These checkpoints
-   do not qualify the final branch or close the historical hosted SDK memory
-   failure. Local matching experiments have not reproduced it. Manual hosted
-   qualification at `39c86a9e` has passed the owned PostgreSQL process-cut job and
-   all 59 distributed-integrity/mixed-version tests. The contributor job failed
-   `cargo deny check` on the `chrono` and `humantime` unmaintained advisories;
-   no exception was added. Configured PostgreSQL subsequently passed. Hosted E2E
-   failed: the 256 MiB SDK case passed byte identity with a 61,584 KiB streaming
-   RSS delta, but the 1 GiB case timed out at 300 seconds before reporting an
-   isolated-client measurement. Later workflow steps were skipped. Investigate
-   that timeout and resolve the dependency-policy failure without relaxing the
-   memory bound or opening a pull request. Local profiling identified repeated
-   record-level JSON parsing in SQLite membership triggers. An additive migration
-   reduced a local 1 GiB case from 210.20 s to 56.812 s while preserving byte
-   identity and the memory bound; hosted requalification is still required.
+   See `BENCHMARKS.md` for commands, frozen sources and limits.
+   [Hosted E2E run 44076507189](https://github.com/STEXS-Technologies/shardline/actions/runs/44076507189)
+   passed at `81c149a4`, including bounded SDK memory and byte identity at
+   256 MiB and 1 GiB, PostgreSQL/MinIO and the subsequent client suites.
+   This supersedes the earlier 300-second timeout at `39c86a9e` for that
+   checkpoint. Rerun on the final branch before claiming qualification.
+
+   Both lockfiles now select serde_json 1.0.157 and curve25519-dalek 5.1.0
+   for the 5.x dependency. Local cargo-deny 0.22.3 still rejects
+   curve25519-dalek 4.1.3 through ed25519-dalek 2 in both graphs, and
+   unmaintained chrono in the main workspace. Upgrading the separate 5.x
+   dependency cannot replace the 4.x requirement. Keep the advisory gate
+   intact while migrating the remaining consumers.
+
    Repeat integrated PostgreSQL/object
    storage qualification after changes affecting those paths; preserve concurrent
    upload, GC, source deletion, restart and byte-identity coverage.
@@ -58,6 +73,13 @@ code.
    integrated: 201 fewer test-fixture lines, with all test bodies unchanged.
    All 238 selected HTTP tests pass; strict server Clippy and formatting checks
    also pass.
+
+   The next fixture pass shares 19 public Hub repository creations with the
+   HTTP 201 assertion, and nine single-object LFS upload requests with each
+   handler test retaining its authorization, transfer and error assertions.
+   Standalone integrity tests share 23 OCI config uploads with an explicit
+   success check. The append and prepend tests still upload both versions
+   before checking each download byte for byte.
 3. **Simplify metadata adapters locally.** SQLite and PostgreSQL `index_store.rs`
    contain 4,597 and 4,801 lines respectively. Compare repeated preparation and
    decoding with existing shared helpers before introducing abstractions. Preserve
