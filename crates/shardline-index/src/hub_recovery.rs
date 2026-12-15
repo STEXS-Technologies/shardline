@@ -194,6 +194,35 @@ pub enum HubRecoveryError {
     InvalidCheckpointSource,
 }
 
+/// SQL watermarks for one repository with pending ref events. These values
+/// describe archive progress, not verified restore coverage.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct HubRefArchiveBacklog {
+    /// Repository owning the sequence.
+    pub repository_id: String,
+    /// Highest committed ref event sequence.
+    pub last_sequence: u64,
+    /// Highest contiguous event acknowledged by the archive worker.
+    pub last_archived_sequence: u64,
+}
+
+impl TryFrom<(String, i64, i64)> for HubRefArchiveBacklog {
+    type Error = HubRecoveryError;
+
+    fn try_from((repository_id, last, archived): (String, i64, i64)) -> Result<Self, Self::Error> {
+        if archived < 0 || last <= archived {
+            return Err(HubRecoveryError::SequenceGap);
+        }
+        Ok(Self {
+            repository_id,
+            last_sequence: u64::try_from(last)
+                .map_err(|_conversion_error| HubRecoveryError::SequenceGap)?,
+            last_archived_sequence: u64::try_from(archived)
+                .map_err(|_conversion_error| HubRecoveryError::SequenceGap)?,
+        })
+    }
+}
+
 /// Adapter boundary for the existing SQL outbox. Each call owns a short SQL
 /// transaction; implementations must not hold SQL locks during archive I/O.
 #[async_trait]
@@ -213,6 +242,22 @@ pub trait HubRecoveryOutboxStore: Send + Sync {
         cursor: Option<&str>,
         limit: NonZeroUsize,
     ) -> Result<Vec<String>, HubRecoveryError> {
+        Ok(self
+            .pending_hub_ref_backlog_after(cursor, limit)
+            .await?
+            .into_iter()
+            .map(|row| row.repository_id)
+            .collect())
+    }
+
+    /// Reads pending SQL watermarks in repository order, strictly after the
+    /// cursor. Each page is one statement. Concurrent publication or archival
+    /// can change subsequent pages, so callers should periodically restart.
+    async fn pending_hub_ref_backlog_after(
+        &self,
+        cursor: Option<&str>,
+        limit: NonZeroUsize,
+    ) -> Result<Vec<HubRefArchiveBacklog>, HubRecoveryError> {
         let _ = (cursor, limit);
         Err(HubRecoveryError::Outbox(
             "pending repository paging is unsupported".into(),

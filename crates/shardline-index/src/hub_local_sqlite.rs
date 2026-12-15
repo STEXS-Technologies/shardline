@@ -1451,6 +1451,31 @@ mod tests {
                 .unwrap(),
             vec![repo.clone()]
         );
+        let one = NonZeroUsize::new(1).unwrap();
+        let pending = store
+            .pending_hub_ref_backlog_after(None, one)
+            .await
+            .unwrap();
+        assert_eq!(
+            pending,
+            vec![crate::HubRefArchiveBacklog {
+                repository_id: repo.clone(),
+                last_sequence: 1,
+                last_archived_sequence: 0,
+            }]
+        );
+        assert!(
+            store
+                .pending_hub_ref_backlog_after(Some(&repo), one)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let oversized = NonZeroUsize::new(crate::MAX_PENDING_REPOSITORY_PAGE + 1).unwrap();
+        assert!(matches!(
+            store.pending_hub_ref_backlog_after(None, oversized).await,
+            Err(crate::HubRecoveryError::PageLimitExceeded)
+        ));
         let unarchived_source = store.hub_ref_checkpoint_source(&repo).await.unwrap();
         assert_eq!(
             unarchived_source.deployment_id.as_deref(),

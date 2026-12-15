@@ -86,6 +86,21 @@ async fn run_inner(args: impl Iterator<Item = OsString>, _supervised: bool) -> E
                 Err(error) => error_chain_status(error.as_ref(), ExitCode::from(2)),
             };
         }
+        Ok(crate::command::ParsedCommand::HubBacklog { root, after, limit }) => {
+            let config = match crate::load_server_config(root.as_deref(), None) {
+                Ok(config) => config,
+                Err(error) => return error_chain_status(&error, ExitCode::from(2)),
+            };
+            return match shardline_server::hub_ref_archive_backlog(&config, after.as_deref(), limit)
+                .await
+            {
+                Ok(rows) => match serde_json::to_string(&rows) {
+                    Ok(text) => stdout_text(format_args!("{text}\n")),
+                    Err(error) => report_output_error(&error),
+                },
+                Err(error) => error_chain_status(&error, ExitCode::from(2)),
+            };
+        }
         Ok(crate::command::ParsedCommand::HubCheckpoint {
             root,
             repository_id,

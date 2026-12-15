@@ -189,3 +189,72 @@ fn required<'fields>(
 ) -> &'fields str {
     fields.get(name).unwrap()
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hub_backlog_pages_existing_metadata_without_signing_or_writing() {
+    use shardline_index::hub::{HubRefBatchOutcome, HubRefChange};
+    let root = tempfile::tempdir().unwrap();
+    let inspect = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_shardline"));
+        cmd.env_clear()
+            .args(["backup", "hub-backlog", "--root"])
+            .arg(root.path())
+            .args(args);
+        native_client_output(&mut cmd, Duration::from_secs(15)).unwrap()
+    };
+    let hub = root.path().join("hub");
+    assert!(!inspect(&[]).status.success());
+    assert!(!hub.exists());
+
+    let store = LocalIndexStore::new(hub.clone()).unwrap();
+    for repo in ["org/b", "org/a"] {
+        store.create_repo(HubRepoType::Model, repo, false).unwrap();
+        store
+            .create_revision(repo, None, "base", "main", "Initial")
+            .unwrap();
+    }
+    store
+        .set_hub_recovery_mode(HubRecoveryMode::Shadow, Some(DEPLOYMENT_ID))
+        .await
+        .unwrap();
+    for repo in ["org/b", "org/a"] {
+        assert_eq!(
+            store
+                .change_refs_atomically(
+                    repo,
+                    &[HubRefChange {
+                        ref_name: "main".into(),
+                        expected_sha: Some("base".into()),
+                        new_sha: Some("next".into()),
+                        message: "Next".into(),
+                    }]
+                )
+                .unwrap(),
+            HubRefBatchOutcome::Applied
+        );
+    }
+    let path = hub.join("metadata.sqlite3");
+    let before = fs::read(&path).unwrap();
+    for (args, repo) in [
+        (&["--limit", "1"][..], "org/a"),
+        (&["--after", "org/a"][..], "org/b"),
+    ] {
+        let output = inspect(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+            serde_json::json!([{"repository_id": repo, "last_sequence": 1, "last_archived_sequence": 0}])
+        );
+    }
+    let empty = inspect(&["--after", "org/b"]);
+    assert!(empty.status.success());
+    assert_eq!(empty.stdout, b"[]\n");
+    for limit in ["0", "257"] {
+        assert!(!inspect(&["--limit", limit]).status.success());
+    }
+    assert!(fs::read(path).unwrap() == before);
+}

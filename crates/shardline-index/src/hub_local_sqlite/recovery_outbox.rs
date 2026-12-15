@@ -1,4 +1,4 @@
-use super::{LocalIndexStore, open_hub_connection};
+use super::LocalIndexStore;
 use crate::hub::{HubRef, HubRefChange};
 use crate::hub_recovery::{
     MAX_HUB_REF_EVENT_BYTES, MAX_PENDING_REPOSITORY_PAGE, build_hub_ref_batch_event,
@@ -113,9 +113,9 @@ impl HubRecoveryOutboxStore for LocalIndexStore {
     async fn hub_recovery_mode(
         &self,
     ) -> Result<(HubRecoveryMode, Option<String>), HubRecoveryError> {
-        let root = self.root().to_owned();
+        let store = self.clone();
         run_outbox_blocking(move || {
-            let conn = open_hub_connection(&root).map_err(|error| HubRecoveryError::Outbox(error.to_string()))?;
+            let conn = store.open_connection().map_err(|error| HubRecoveryError::Outbox(error.to_string()))?;
             let row: Option<(String, Option<String>)> = conn.query_row(
                 "SELECT mode, deployment_id FROM shardline_hub_recovery_config WHERE singleton_id = 1",
                 [], |row| Ok((row.get(0)?, row.get(1)?)),
@@ -129,35 +129,38 @@ impl HubRecoveryOutboxStore for LocalIndexStore {
         }).await
     }
 
-    async fn pending_hub_ref_repositories_after(
+    async fn pending_hub_ref_backlog_after(
         &self,
         cursor: Option<&str>,
         limit: std::num::NonZeroUsize,
-    ) -> Result<Vec<String>, HubRecoveryError> {
+    ) -> Result<Vec<crate::HubRefArchiveBacklog>, HubRecoveryError> {
         if limit.get() > crate::hub_recovery::MAX_PENDING_REPOSITORY_PAGE {
             return Err(HubRecoveryError::PageLimitExceeded);
         }
-        let root = self.root().to_owned();
+        let store = self.clone();
         let cursor = cursor.map(ToOwned::to_owned);
         let limit = i64::try_from(limit.get())
             .map_err(|_conversion_error| HubRecoveryError::PageLimitExceeded)?;
         run_outbox_blocking(move || {
-            let conn = open_hub_connection(&root)
+            let conn = store.open_connection()
                 .map_err(|error| HubRecoveryError::Outbox(error.to_string()))?;
             let mut statement = conn
                 .prepare(
-                    "SELECT s.repo_id FROM shardline_hub_recovery_sequences s
+                    "SELECT s.repo_id, s.last_sequence, s.last_archived_sequence FROM shardline_hub_recovery_sequences s
                  WHERE s.last_sequence > s.last_archived_sequence AND (?1 IS NULL OR s.repo_id > ?1)
                  ORDER BY s.repo_id LIMIT ?2",
                 )
                 .map_err(|error| HubRecoveryError::Outbox(error.to_string()))?;
             let rows = statement
                 .query_map(rusqlite::params![cursor, limit], |row| {
-                    row.get::<_, String>(0)
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
                 })
                 .map_err(|error| HubRecoveryError::Outbox(error.to_string()))?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|error| HubRecoveryError::Outbox(error.to_string()))
+            rows.map(|row| {
+                row.map_err(|error| HubRecoveryError::Outbox(error.to_string()))?
+                    .try_into()
+            })
+            .collect()
         })
         .await
     }
@@ -170,12 +173,13 @@ impl HubRecoveryOutboxStore for LocalIndexStore {
         if limit.get() > MAX_PENDING_REPOSITORY_PAGE {
             return Err(HubRecoveryError::PageLimitExceeded);
         }
-        let root = self.root().to_owned();
+        let store = self.clone();
         let cursor = cursor.map(ToOwned::to_owned);
         let limit = i64::try_from(limit.get())
             .map_err(|_conversion_error| HubRecoveryError::PageLimitExceeded)?;
         run_outbox_blocking(move || {
-            let conn = open_hub_connection(&root)
+            let conn = store
+                .open_connection()
                 .map_err(|error| HubRecoveryError::Outbox(error.to_string()))?;
             let mut statement = conn
                 .prepare(
@@ -198,10 +202,10 @@ impl HubRecoveryOutboxStore for LocalIndexStore {
         &self,
         repository_id: &str,
     ) -> Result<crate::HubRefCheckpointSource, HubRecoveryError> {
-        let root = self.root().to_owned();
+        let store = self.clone();
         let repository_id = repository_id.to_owned();
         run_outbox_blocking(move || {
-            let mut connection = open_hub_connection(&root)
+            let mut connection = store.open_connection()
                 .map_err(|error| HubRecoveryError::Outbox(error.to_string()))?;
             let tx = connection
                 .transaction()
@@ -321,9 +325,9 @@ impl HubRecoveryOutboxStore for LocalIndexStore {
         deployment_id: Option<&str>,
     ) -> Result<(), HubRecoveryError> {
         let deployment_id = validate_requested_mode(mode, deployment_id)?;
-        let root = self.root().to_owned();
+        let store = self.clone();
         run_outbox_blocking(move || {
-            let mut connection = open_hub_connection(&root)
+            let mut connection = store.open_connection()
                 .map_err(|error| HubRecoveryError::Outbox(error.to_string()))?;
             let tx = connection
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -367,10 +371,11 @@ impl HubRecoveryOutboxStore for LocalIndexStore {
         &self,
         repository_id: &str,
     ) -> Result<Option<HubRecoveryOutboxItem>, HubRecoveryError> {
-        let root = self.root().to_owned();
+        let store = self.clone();
         let repository_id = repository_id.to_owned();
         run_outbox_blocking(move || {
-            let connection = open_hub_connection(&root)
+            let connection = store
+                .open_connection()
                 .map_err(|error| HubRecoveryError::Outbox(error.to_string()))?;
             let state = connection
                 .query_row(
@@ -448,11 +453,12 @@ impl HubRecoveryOutboxStore for LocalIndexStore {
         {
             return Err(HubRecoveryError::IntegrityMismatch);
         }
-        let root = self.root().to_owned();
+        let store = self.clone();
         let item = item.clone();
         let archive_checksum = archive.checksum_blake3.clone();
         run_outbox_blocking(move || {
-            let mut connection = open_hub_connection(&root)
+            let mut connection = store
+                .open_connection()
                 .map_err(|error| HubRecoveryError::Outbox(error.to_string()))?;
             let tx = connection
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

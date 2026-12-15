@@ -445,6 +445,18 @@ pub(crate) enum BackupSubcommand {
     Manifest(BackupManifestArgs),
     /// Publish a signed, read-back-verified Hub state checkpoint for one repository.
     HubCheckpoint(HubCheckpointArgs),
+    /// List pending Hub archive watermarks as a JSON page.
+    HubBacklog {
+        /// Override the deployment root for local Hub metadata.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Start strictly after this repository ID.
+        #[arg(long, value_name = "ID")]
+        after: Option<String>,
+        /// Maximum repositories returned (1 through 256).
+        #[arg(long, default_value = "64")]
+        limit: std::num::NonZeroUsize,
+    },
 }
 
 #[derive(Debug, Args)]

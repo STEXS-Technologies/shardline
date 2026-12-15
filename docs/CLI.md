@@ -406,6 +406,24 @@ Export an adapter-neutral recovery manifest:
 shardline backup manifest --output ./backup-manifest.json
 ```
 
+Inspect pending Hub ref archive work without publishing a checkpoint:
+
+```bash
+shardline backup hub-backlog --limit 64
+shardline backup hub-backlog --after org/model --limit 64
+```
+
+The JSON array lists repositories with pending events in database order. For
+each `repository_id`, subtract `last_archived_sequence` from `last_sequence`
+to get the outstanding sequence count. Pass the last returned ID as `--after`
+to continue. The default page size is 64 and the maximum is 256. An empty
+array ends this scan. Restart from the beginning for the next poll because
+new events can arrive behind the cursor.
+
+This command reads the configured PostgreSQL database or existing local Hub
+metadata under `--root`. It does not require a signing key or contact archive
+storage. An empty page does not certify archive integrity or restore coverage.
+
 Publish a signed Hub state checkpoint for one repository:
 
 ```bash

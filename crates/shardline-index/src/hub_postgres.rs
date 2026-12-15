@@ -1483,6 +1483,33 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let one = std::num::NonZeroUsize::new(1).unwrap();
+        let pending = store
+            .pending_hub_ref_backlog_after(None, one)
+            .await
+            .unwrap();
+        assert_eq!(
+            pending,
+            vec![crate::HubRefArchiveBacklog {
+                repository_id: repo.to_owned(),
+                last_sequence: 2,
+                last_archived_sequence: 1,
+            }]
+        );
+        assert!(
+            store
+                .pending_hub_ref_backlog_after(Some(repo), one)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .pending_hub_ref_repositories_after(None, one)
+                .await
+                .unwrap(),
+            vec![repo]
+        );
         assert_eq!(second.domain_sequence, 2);
         assert_eq!(second.event.after.refs[0].head_sha.as_deref(), Some("two"));
     }

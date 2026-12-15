@@ -130,18 +130,18 @@ impl HubRecoveryOutboxStore for PostgresIndexStore {
         }
     }
 
-    async fn pending_hub_ref_repositories_after(
+    async fn pending_hub_ref_backlog_after(
         &self,
         cursor: Option<&str>,
         limit: std::num::NonZeroUsize,
-    ) -> Result<Vec<String>, HubRecoveryError> {
+    ) -> Result<Vec<crate::HubRefArchiveBacklog>, HubRecoveryError> {
         if limit.get() > crate::hub_recovery::MAX_PENDING_REPOSITORY_PAGE {
             return Err(HubRecoveryError::PageLimitExceeded);
         }
         let limit = i64::try_from(limit.get())
             .map_err(|_conversion_error| HubRecoveryError::PageLimitExceeded)?;
-        sqlx::query_scalar(
-            "SELECT repo_id FROM shardline_hub_recovery_sequences
+        sqlx::query_as::<_, (String, i64, i64)>(
+            "SELECT repo_id, last_sequence, last_archived_sequence FROM shardline_hub_recovery_sequences
              WHERE last_sequence > last_archived_sequence AND ($1::text IS NULL OR repo_id > $1)
              ORDER BY repo_id LIMIT $2",
         )
@@ -149,7 +149,10 @@ impl HubRecoveryOutboxStore for PostgresIndexStore {
         .bind(limit)
         .fetch_all(self.pool())
         .await
-        .map_err(|error| HubRecoveryError::Outbox(error.to_string()))
+        .map_err(|error| HubRecoveryError::Outbox(error.to_string()))?
+        .into_iter()
+        .map(TryInto::try_into)
+        .collect()
     }
 
     async fn hub_repositories_after(

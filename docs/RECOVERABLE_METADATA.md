@@ -202,6 +202,11 @@ identity, and marks an event only after verification. This is SHADOW evidence
 capture: an SQL commit can still precede its archive receipt, so normal
 publication acknowledgments remain backup dependent.
 
+Use [`shardline backup hub-backlog`](CLI.md) to page the committed and archived
+watermarks for repositories with pending events. The CLI and worker share the
+same bounded keyset query. The count measures sequence lag. It cannot detect
+an absent archive object after acknowledgment or certify a complete history.
+
 The sequence orders only mutations observed while SHADOW remains continuously
 enabled. Turning SHADOW off after an outbox event is allowed, but re-enabling
 SHADOW is rejected once history exists; a new certified baseline/epoch is not

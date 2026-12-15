@@ -28,6 +28,11 @@ pub(crate) enum ParsedCommand {
     Existing(CliCommand),
     RepositoryPolicy(super::definition::AdminRepositoryPolicyArgs),
     History(super::definition::HistoryArgs),
+    HubBacklog {
+        root: Option<PathBuf>,
+        after: Option<String>,
+        limit: NonZeroUsize,
+    },
     HubCheckpoint {
         root: Option<PathBuf>,
         repository_id: String,
@@ -68,10 +73,12 @@ impl CliCommand {
                 ErrorKind::InvalidSubcommand,
                 "repository policy commands must be dispatched through shardline::run",
             )),
-            ParsedCommand::HubCheckpoint { .. } => Err(CliParseError::validation(
-                ErrorKind::InvalidSubcommand,
-                "Hub checkpoint commands must be dispatched through shardline::run",
-            )),
+            ParsedCommand::HubCheckpoint { .. } | ParsedCommand::HubBacklog { .. } => {
+                Err(CliParseError::validation(
+                    ErrorKind::InvalidSubcommand,
+                    "Hub backup commands must be dispatched through shardline::run",
+                ))
+            }
             #[cfg(target_os = "linux")]
             ParsedCommand::Maintenance { .. } | ParsedCommand::MaintenanceWorker { .. } => {
                 Err(CliParseError::validation(
@@ -127,6 +134,9 @@ where
         CliDefinitionCommand::History(history_args) if managed => {
             ParsedCommand::History(history_args)
         }
+        CliDefinitionCommand::Backup(BackupCommandArgs {
+            command: BackupSubcommand::HubBacklog { root, after, limit },
+        }) if managed => ParsedCommand::HubBacklog { root, after, limit },
         CliDefinitionCommand::Backup(BackupCommandArgs {
             command: BackupSubcommand::HubCheckpoint(checkpoint_args),
         }) if managed => ParsedCommand::HubCheckpoint {
@@ -356,10 +366,12 @@ impl TryFrom<CliDefinitionCommand> for CliCommand {
                     root: args.root,
                     output: args.output,
                 }),
-                BackupSubcommand::HubCheckpoint(_) => Err(CliParseError::validation(
-                    ErrorKind::InvalidSubcommand,
-                    "Hub checkpoint commands must be dispatched through shardline::run",
-                )),
+                BackupSubcommand::HubCheckpoint(_) | BackupSubcommand::HubBacklog { .. } => {
+                    Err(CliParseError::validation(
+                        ErrorKind::InvalidSubcommand,
+                        "Hub backup commands must be dispatched through shardline::run",
+                    ))
+                }
             },
             CliDefinitionCommand::Storage(args) => match args.command {
                 StorageSubcommand::Migrate(args) => Ok(Self::StorageMigrate {
