@@ -354,7 +354,11 @@ impl TransferClient {
         } else {
             None
         };
-        let data = read_response_bounded(response, body_limit).await?;
+        // Size common single-range buffers from the request, never the peer's
+        // Content-Length. Cap the initial allocation even for very large ranges.
+        let initial = range.len().min(1024 * 1024);
+        let mut data = Vec::with_capacity(usize::try_from(initial).unwrap_or(0).min(body_limit));
+        read_response_into(response, body_limit, &mut data).await?;
         let length = u64::try_from(data.len()).unwrap_or(u64::MAX);
         let full_body_end = length.checked_sub(1).ok_or_else(|| {
             TransferError::InvalidResponse("xorb range response contains no bytes".to_owned())

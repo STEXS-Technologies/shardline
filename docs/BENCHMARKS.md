@@ -6807,3 +6807,28 @@ A whole-object read per request would transfer 419,800,800 bytes per row
 with 100 GETs. Selective reads trade extra requests for fewer bytes. The
 single-reader 256 KiB p99 varied from 68.765 to 324.116 ms. These small samples
 cannot establish a concurrency speedup, production latency or a price saving.
+
+### SDK queue and wire allocation follow-up, 2026-12-15
+
+[Hosted E2E at 251ea70](https://github.com/STEXS-Technologies/shardline/actions/runs/49458240463)
+measured 65,544 KiB of additional client RSS at 256 MiB, exceeding the
+65,536 KiB threshold by 8 KiB. The 1 GiB case passed at 53,312 KiB.
+The SDK now queues 64 output terms independently of its 128-term coalescing
+limit. Single-range reads reserve the requested size up to 1 MiB before
+streaming, with the original response byte checks. The 512 one-byte term
+fixture still takes four fetches.
+
+Run from the checkout root with Rust 1.100.1 on Linux x86_64.
+
+```bash
+CARGO_TARGET_DIR="$PWD/target" CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 \
+  cargo test --locked --manifest-path e2e/Cargo.toml --test sdk_client_e2e \
+  -- memory_bounded_cat --include-ignored --nocapture --test-threads=1
+```
+
+The revised client passed the byte and RSS checks at 256 MiB (53,868 KiB)
+and 1 GiB (47,868 KiB). Three more runs filtering on
+`stream_large_file_memory_bounded_cat` passed at 54,308, 50,616 and
+44,956 KiB. These local observations qualify the tested workloads only.
+A concurrent rebuild replaced the original test executable before it could
+start its child process, so there is no paired local baseline.

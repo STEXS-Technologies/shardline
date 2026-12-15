@@ -277,11 +277,13 @@ async fn streaming_tiny_terms_bound_queued_work_until_consumer_advances() {
             .run_state
             .total_bytes_scheduled
             .load(Ordering::Relaxed),
-        MAX_BUFFERED_TERMS as u64
+        64,
+        "a stalled consumer should hold only half of a 128-term fetch in the queue"
     );
     assert_eq!(
         ctx.buffer_semaphore.total_permits() - ctx.buffer_semaphore.available_permits(),
-        128
+        128,
+        "the entire backing fetch remains reserved until its last term is delivered"
     );
     let (output, _) = tokio::time::timeout(Duration::from_secs(3), drain(stream))
         .await

@@ -100,7 +100,11 @@ pub const DEFAULT_COMPLETION_RATE_ESTIMATOR_HALF_LIFE: f64 = 4.0;
 /// Default fixed CAS connection-permit count (adaptive controller is M4).
 pub const DEFAULT_DOWNLOAD_CONCURRENCY: usize = 4;
 
-const MAX_BUFFERED_TERMS: usize = 128;
+// Keep at most 4 MiB of typical 64 KiB output terms scheduled. A fetched
+// block can serve more terms than fit in the queue, so preserve coalescing
+// independently of consumer backpressure.
+const MAX_BUFFERED_TERMS: usize = 64;
+const MAX_COALESCED_TERMS: usize = 128;
 // Small fetch groups limit wire/decode transients and allocator retention;
 // the independent term cap still collapses malicious one-byte descriptions.
 const MAX_COALESCED_BLOCK_BYTES: u64 = 512 * 1024;
@@ -1792,7 +1796,7 @@ fn normalize_block(
                 && group.descriptor.bytes.end.checked_add(1) == Some(descriptor.bytes.start)
                 && group.exact
                 && exact
-                && group.terms.len() < MAX_BUFFERED_TERMS
+                && group.terms.len() < MAX_COALESCED_TERMS
                 && group
                     .budget
                     .checked_add(budget)
