@@ -31,23 +31,48 @@ chmod 0755 "$output/current-shardline"
 export CARGO_BIN_EXE_shardline="$output/current-shardline"
 export SHARDLINE_CHAOS_DEPLOYMENT=1
 export SHARDLINE_N_MINUS_ONE_BINARY
-SHARDLINE_N_MINUS_ONE_BINARY=$(bash scripts/shardline/fetch_compatibility_baseline.sh "$output")
+# Historical feature transitions and immediately preceding release cutovers
+# require different predecessors. Keep both verified executables in the evidence.
+fetch_baseline() {
+    SHARDLINE_COMPATIBILITY_BASELINE_VERSION="$1" \
+        bash scripts/shardline/fetch_compatibility_baseline.sh "$output/$1"
+}
+SHARDLINE_N_MINUS_ONE_BINARY=$(fetch_baseline 1.12.1)
+adjacent_binary=$(fetch_baseline 1.13.0)
 sha256sum "$CARGO_BIN_EXE_shardline" "$SHARDLINE_N_MINUS_ONE_BINARY" \
-    "$SHARDLINE_FAKETIME_LIBRARY" > "$output/binaries.sha256"
+    "$adjacent_binary" "$SHARDLINE_FAKETIME_LIBRARY" > "$output/binaries.sha256"
 
-cargo nextest run --locked -p shardline-server --all-features --test deployment_chaos \
-    --run-ignored all --test-threads 1 --no-fail-fast --success-output immediate --failure-output immediate \
-    > "$output/deployment.log" 2>&1
-if rg -ni 'SKIP:|SKIPPED:|skipping:|panicked at' "$output/deployment.log"; then
-    echo 'FAIL: a deployment drill skipped or a task panicked' >&2
-    exit 1
-fi
-expected_deployment_tests=$(cargo nextest list --locked -p shardline-server --all-features \
-    --test deployment_chaos --message-format json \
-    | jq -er '[."rust-suites"[]?.testcases[]?] | length')
-rg "Starting ${expected_deployment_tests} tests across 1 binary" "$output/deployment.log"
-rg "Summary.*${expected_deployment_tests} tests run: ${expected_deployment_tests} passed, 0 skipped" \
-    "$output/deployment.log"
+deployment_args=(--locked -p shardline-server --all-features --test deployment_chaos)
+cargo nextest list "${deployment_args[@]}" --message-format json > "$output/deployment-tests.json"
+# Count the complete unfiltered inventory independently of nextest selection.
+jq -er '[."rust-suites"[]?.testcases | keys[]] | select(length > 0) | .[]' \
+    "$output/deployment-tests.json" > "$output/deployment-tests.txt"
+total=$(wc -l < "$output/deployment-tests.txt")
+adjacent=$(grep -cF adjacent_release "$output/deployment-tests.txt")
+historical=$((total - adjacent))
+(( adjacent > 0 && historical > 0 ))
+
+run_deployment() {
+    local binary=$1 filter=$2 expected=$3 excluded=$4 log=$5
+    if ! SHARDLINE_N_MINUS_ONE_BINARY="$binary" cargo nextest run "${deployment_args[@]}" \
+        --run-ignored all --test-threads 1 --no-fail-fast --success-output immediate \
+        --failure-output immediate -E "$filter" > "$log" 2>&1; then
+        rg '^\s*(FAIL|TIMEOUT|Summary)' "$log" >&2 || true
+        return 1
+    fi
+    if rg -ni 'SKIP:|SKIPPED:|skipping:|panicked at' "$log"; then
+        echo 'FAIL: a deployment drill skipped or a task panicked' >&2
+        return 1
+    fi
+    # The only nextest skips allowed are the complementary release group.
+    rg "Starting $expected tests? across 1 binary" "$log"
+    rg "Summary.* $expected tests? run: $expected passed, $excluded skipped" "$log"
+}
+
+run_deployment "$SHARDLINE_N_MINUS_ONE_BINARY" 'not test(adjacent_release)' \
+    "$historical" "$adjacent" "$output/deployment.log"
+run_deployment "$adjacent_binary" 'test(adjacent_release)' \
+    "$adjacent" "$historical" "$output/deployment-adjacent.log"
 
 cargo nextest run --locked -p shardline-server --all-features --test multinode_chaos \
     --run-ignored all --test-threads 1 --no-fail-fast --success-output immediate --failure-output immediate \
