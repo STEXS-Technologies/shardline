@@ -198,6 +198,12 @@ jobs:
           cargo nextest run --locked -p shardline-fsck --lib --run-ignored all \
             -E 'test(record_checks::scanner::remote_multi_member_tests::) | test(record_checks::scanner::remote_snapshot_tests::)'
 
+      - name: Verify offline failure and pinned Hub checkpoint readback with MinIO
+        run: >-
+          cargo nextest run --locked -p shardline --test hub_checkpoint_cli
+          --run-ignored only --test-threads 1
+          -E 'test(=operator_cli_fails_offline_then_publishes_a_pinned_local_checkpoint)'
+
       - name: Qualify legacy Hub tree recovery with PostgreSQL and MinIO
         run: >-
           cargo nextest run --locked -p shardline --test hub_tree_recovery
