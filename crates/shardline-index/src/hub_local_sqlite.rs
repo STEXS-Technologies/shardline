@@ -1694,6 +1694,41 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let final_checkpoint =
+            put_hub_ref_state_checkpoint(&store, &archive, &repo, &signing_key, "test-key")
+                .await
+                .unwrap();
+        let digests = [
+            object.checksum_blake3(),
+            chained_object.checksum_blake3(),
+            third_object.checksum_blake3(),
+        ];
+        let verify = |inventory| {
+            crate::verify_hub_ref_checkpoint_history(
+                &archive,
+                final_checkpoint.read_pin(),
+                &verifying_key,
+                inventory,
+            )
+        };
+        assert_eq!(
+            verify(digests.as_slice().iter().copied())
+                .await
+                .unwrap()
+                .state,
+            *final_checkpoint.state()
+        );
+        let reversed = [digests[1], digests[0], digests[2]];
+        let extra = [digests[0], digests[1], digests[2], digests[2]];
+        let wrong_terminal = [digests[0], digests[1], digests[0]];
+        for invalid in [
+            &digests[..2],
+            &reversed[..],
+            &extra[..],
+            &wrong_terminal[..],
+        ] {
+            assert!(verify(invalid.iter().copied()).await.is_err());
+        }
         let connection = open_hub_connection(store.root()).unwrap();
         connection
             .execute(
@@ -1703,6 +1738,11 @@ mod tests {
             .unwrap();
         assert!(store.next_pending_hub_ref_event(&repo).await.is_err());
         std::fs::write(archive.path_for_key(object.key()), b"corrupted archive").unwrap();
+        // Terminal verification still succeeds when only an earlier receipt is damaged.
+        read_hub_ref_state_checkpoint(&archive, final_checkpoint.read_pin(), &verifying_key)
+            .await
+            .unwrap();
+        assert!(verify(digests.iter().copied()).await.is_err());
         assert!(
             read_hub_ref_archive_record(&archive, &object, &verifying_key)
                 .await

@@ -216,7 +216,25 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
     );
 
     second_server.stop().await;
+    let checkpoint = crate::create_hub_ref_state_checkpoint(&config(), REPOSITORY)
+        .await
+        .unwrap();
+    assert_eq!(checkpoint.read_pin().archived_sequence(), 2);
     pool.close().await;
+    stack.stop_postgres().unwrap();
+
+    // A fresh archive client needs only the pin, inventory and public key.
+    // Keep PostgreSQL offline throughout the verification.
+    let reader = shardline_storage::S3ObjectStore::new(archive).unwrap();
+    let verified = shardline_index::verify_hub_ref_checkpoint_history(
+        &reader,
+        checkpoint.read_pin(),
+        &verifying_key,
+        [first_event.digest.as_str(), second_event.digest.as_str()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(verified.state, *checkpoint.state());
     drop(stack);
 }
 

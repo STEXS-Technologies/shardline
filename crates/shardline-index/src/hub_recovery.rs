@@ -140,6 +140,13 @@ pub struct HubRecoveryOutboxItem {
     pub event: HubRefBatchArchiveEvent,
 }
 
+fn valid_receipt_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
 impl HubRecoveryOutboxItem {
     pub(crate) fn verify_identity(&self) -> Result<(), HubRecoveryError> {
         if self.repository_id != self.event.after.repository_id
@@ -152,12 +159,7 @@ impl HubRecoveryOutboxItem {
             || self
                 .previous_archive_digest_blake3
                 .as_ref()
-                .is_some_and(|digest| {
-                    digest.len() != 64
-                        || !digest
-                            .bytes()
-                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-                })
+                .is_some_and(|digest| !valid_receipt_digest(digest))
         {
             return Err(HubRecoveryError::SequenceGap);
         }
@@ -353,12 +355,12 @@ pub(crate) fn validate_checkpoint_source(
 }
 
 fn verify_checkpoint_terminal_receipt_refs(
-    source: &HubRefCheckpointSource,
+    source: &HubRefStateCheckpointV1,
     receipt: &HubRefBatchArchiveRecordV1,
 ) -> Result<(), HubRecoveryError> {
     if receipt.event.after.repository_id != source.repository_id
         || receipt.event.sequence != source.archived_sequence
-        || source.deployment_id.as_deref() != Some(receipt.event.after.deployment_id.as_str())
+        || source.deployment_id != receipt.event.after.deployment_id
     {
         return Err(HubRecoveryError::InvalidCheckpointSource);
     }
@@ -409,15 +411,7 @@ async fn verify_hub_ref_checkpoint_terminal_receipt<S: AsyncObjectStore>(
         &pin,
         digest,
     )?;
-    let source = HubRefCheckpointSource {
-        deployment_id: Some(state.deployment_id.clone()),
-        repository_id: state.repository_id.clone(),
-        refs: state.refs.clone(),
-        committed_sequence: state.committed_sequence,
-        archived_sequence: state.archived_sequence,
-        last_archived_receipt_digest: state.last_archived_receipt_digest.clone(),
-    };
-    verify_checkpoint_terminal_receipt_refs(&source, &receipt)
+    verify_checkpoint_terminal_receipt_refs(state, &receipt)
 }
 
 pub(crate) fn make_checkpoint_source(
@@ -906,6 +900,73 @@ pub async fn read_hub_ref_state_checkpoint<S: AsyncObjectStore>(
     let record = decode_hub_ref_state_checkpoint(store, pin, verifying_key).await?;
     verify_hub_ref_checkpoint_terminal_receipt(store, &record.state, verifying_key).await?;
     Ok(record)
+}
+
+/// Verifies the signed checkpoint and every archived ref batch from genesis.
+///
+/// Supply exactly one lowercase BLAKE3 receipt digest per sequence, starting at
+/// one and including the checkpoint's terminal receipt. The inventory is a
+/// locator, not a trust root. Each object is read independently and only the
+/// previous verified commitment is retained. No SQL database is required.
+/// This verifies receipt continuity, not payload availability, completeness
+/// of writer coverage, or freshness beyond the externally supplied pin.
+///
+/// # Errors
+/// Returns an error for missing, reordered, extra or malformed entries, invalid
+/// signatures, broken parent links, or a mismatch with the checkpoint.
+pub async fn verify_hub_ref_checkpoint_history<'digest, S: AsyncObjectStore>(
+    store: &S,
+    pin: &HubRefStateCheckpointReadPin,
+    verifying_key: &VerifyingKey,
+    receipt_digests: impl IntoIterator<Item = &'digest str>,
+) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError> {
+    let checkpoint = decode_hub_ref_state_checkpoint(store, pin, verifying_key).await?;
+    let state = &checkpoint.state;
+    let mut digests = receipt_digests.into_iter();
+    let mut previous = None;
+    for sequence in 1..=state.archived_sequence {
+        let digest = digests.next().ok_or(HubRecoveryError::SequenceGap)?;
+        if sequence == state.archived_sequence
+            && Some(digest) != state.last_archived_receipt_digest.as_deref()
+        {
+            return Err(HubRecoveryError::IntegrityMismatch);
+        }
+        if !valid_receipt_digest(digest) {
+            return Err(HubRecoveryError::IntegrityMismatch);
+        }
+        let key =
+            hub_ref_archive_key(&state.deployment_id, &state.repository_id, sequence, digest)?;
+        let bytes = read_verified_hub_archive_bytes(store, &key, digest, None).await?;
+        let (receipt, anchor) = if let Some(parent) = &previous {
+            HubRefBatchArchiveRecordV1::decode_with_previous(&bytes, verifying_key, parent)?
+        } else {
+            let genesis = HubRefBatchArchiveCheckpointPin::new(
+                state.deployment_id.clone(),
+                "shardline-hub",
+                state.deployment_id.clone(),
+                state.repository_id.clone(),
+                sequence,
+                digest,
+            )?;
+            let (receipt, anchor) = HubRefBatchArchiveRecordV1::decode_pinned_anchor(
+                &bytes,
+                verifying_key,
+                &genesis,
+                digest,
+            )?;
+            // An independently pinned suffix anchor alone does not prove genesis.
+            receipt.verify(verifying_key)?;
+            (receipt, anchor)
+        };
+        if sequence == state.archived_sequence {
+            verify_checkpoint_terminal_receipt_refs(state, &receipt)?;
+        }
+        previous = Some(anchor);
+    }
+    if digests.next().is_some() {
+        return Err(HubRecoveryError::SequenceGap);
+    }
+    Ok(checkpoint)
 }
 
 async fn decode_hub_ref_state_checkpoint<S: AsyncObjectStore>(
