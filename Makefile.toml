@@ -398,9 +398,37 @@ command = "bash"
 args = ["scripts/check_coverage_ratchet.sh"]
 
 [tasks.ci]
-description = "Run the core contributor CI checks"
+description = "Run every contributor gate and report all failing tasks"
 workspace = false
-dependencies = ["format-check", "clippy", "check-dependency-exceptions", "deny", "deny-e2e", "test", "test-reliability-contracts", "test-maintenance-contracts", "verify-release-binary", "check-migration-sync"]
+# Keep the two dependency graphs and the test suites independently observable.
+# Run sequentially so builds reuse the target directory without lock contention.
+command = "bash"
+args = [
+  "-c",
+  """
+failed=""
+for task in "$@"; do
+  if ! cargo make "$task"; then
+    failed="$failed $task"
+  fi
+done
+if [[ -n "$failed" ]]; then
+  echo "Failed contributor checks:$failed" >&2
+  exit 1
+fi
+""",
+  "ci",
+  "format-check",
+  "clippy",
+  "check-dependency-exceptions",
+  "deny",
+  "deny-e2e",
+  "test",
+  "test-reliability-contracts",
+  "test-maintenance-contracts",
+  "verify-release-binary",
+  "check-migration-sync",
+]
 
 [tasks.ci-full]
 description = "Run contributor CI plus dependency policy checks"
