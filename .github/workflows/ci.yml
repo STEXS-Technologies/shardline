@@ -25,11 +25,11 @@ jobs:
       - name: Setup Rust CI toolchain and tools
         uses: ./.github/actions/rust-ci-setup
 
+      - name: Test contributor gates and publication safeguards
+        run: python3 -B -m unittest discover -s scripts/tests -v
+
       - name: Run contributor CI matrix
         run: cargo make ci
-
-      - name: Test publication dependency safeguards
-        run: python3 -B -m unittest discover -s scripts/tests -v
 
   postgres:
     uses: ./.github/workflows/postgres-contracts.yml
