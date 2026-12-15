@@ -6,7 +6,7 @@ use super::*;
 
 #[tokio::test]
 async fn adjacent_release_preserves_s3_bytes_across_upgrade_and_rollback() {
-    let Some(old) = resolve_n_minus_one_binary("adjacent release upgrade") else {
+    let Some(old) = resolve_adjacent_release_binary("adjacent release upgrade") else {
         return;
     };
     let current = resolve_shardline_binary().expect("current binary required");

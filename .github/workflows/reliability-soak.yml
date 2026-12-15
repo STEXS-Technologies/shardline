@@ -95,8 +95,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p reliability-deployment-results
-          export SHARDLINE_N_MINUS_ONE_BINARY
-          SHARDLINE_N_MINUS_ONE_BINARY=$(bash scripts/shardline/fetch_compatibility_baseline.sh reliability-deployment-results/predecessor)
+          export SHARDLINE_N_MINUS_ONE_BINARY SHARDLINE_ADJACENT_RELEASE_BINARY
+          SHARDLINE_N_MINUS_ONE_BINARY=$(SHARDLINE_COMPATIBILITY_BASELINE_VERSION=1.12.1 bash scripts/shardline/fetch_compatibility_baseline.sh reliability-deployment-results/historical)
+          SHARDLINE_ADJACENT_RELEASE_BINARY=$(SHARDLINE_COMPATIBILITY_BASELINE_VERSION=1.13.0 bash scripts/shardline/fetch_compatibility_baseline.sh reliability-deployment-results/adjacent)
+          sha256sum "$SHARDLINE_N_MINUS_ONE_BINARY" "$SHARDLINE_ADJACENT_RELEASE_BINARY" > reliability-deployment-results/predecessors.sha256
           cargo make chaos-deployment 2>&1 \
             | tee reliability-deployment-results/deployment-chaos.log
 

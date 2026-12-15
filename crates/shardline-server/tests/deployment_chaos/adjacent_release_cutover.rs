@@ -11,7 +11,7 @@ async fn drill_deploy_f_adjacent_release_cutover_requires_backup_restore() {
         eprintln!("SKIPPED: {drill} — current shardline binary not found");
         return;
     };
-    let Some(previous_binary) = resolve_n_minus_one_binary(drill) else {
+    let Some(previous_binary) = resolve_adjacent_release_binary(drill) else {
         return;
     };
     log_deployment_binary_identity("candidate", &current_binary);

@@ -1027,6 +1027,20 @@ fn try_resolve_shardline_binary() -> Option<PathBuf> {
     None
 }
 
+// Single-predecessor nextest runs pass the selected release through the
+// original variable. Combined deployment campaigns supply both releases.
+fn resolve_adjacent_release_binary(drill: &str) -> Option<PathBuf> {
+    let Some(path) = std::env::var_os("SHARDLINE_ADJACENT_RELEASE_BINARY") else {
+        return resolve_n_minus_one_binary(drill);
+    };
+    let path = PathBuf::from(path);
+    assert!(
+        path.is_file(),
+        "{drill}: configured SHARDLINE_ADJACENT_RELEASE_BINARY is not a file"
+    );
+    Some(path)
+}
+
 fn resolve_n_minus_one_binary(drill: &str) -> Option<PathBuf> {
     let path = std::env::var_os("SHARDLINE_N_MINUS_ONE_BINARY").map(PathBuf::from);
     if let Some(path) = &path {
