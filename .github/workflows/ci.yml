@@ -3,6 +3,9 @@ name: CI
 on:
   pull_request:
   workflow_dispatch:
+  push:
+    branches: [refactor/maintenance-cleanup]
+    paths: [.github/qualification-request.md]
 
 permissions:
   contents: read
