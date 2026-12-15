@@ -7,6 +7,9 @@
 //! without an independently retained checkpoint pin. Isolated restore remains
 //! a separate gate.
 
+mod replay;
+pub use replay::{HubMetadataReplay, replay_hub_metadata};
+
 use crate::hub::{HubRef, HubRefChange, canonical_ref_name};
 use async_trait::async_trait;
 use ed25519_dalek::{SigningKey, VerifyingKey};
@@ -946,7 +949,7 @@ pub async fn verify_hub_ref_checkpoint_history<'digest, S: AsyncObjectStore>(
     receipt_digests: impl IntoIterator<Item = &'digest str>,
 ) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError> {
     let checkpoint = decode_hub_ref_state_checkpoint(store, pin, verifying_key).await?;
-    verify_receipt_inventory(store, checkpoint, verifying_key, receipt_digests).await
+    verify_receipt_inventory(store, checkpoint, verifying_key, receipt_digests, None).await
 }
 
 /// Discovers receipts for a pinned Hub checkpoint using the archive alone.
@@ -963,6 +966,19 @@ pub async fn verify_hub_ref_checkpoint_archive<S: AsyncObjectStore>(
     pin: &HubRefStateCheckpointReadPin,
     verifying_key: &VerifyingKey,
     max_receipts: usize,
+) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError>
+where
+    S::Error: 'static,
+{
+    verify_archive(store, pin, verifying_key, max_receipts, None).await
+}
+
+async fn verify_archive<S: AsyncObjectStore>(
+    store: &S,
+    pin: &HubRefStateCheckpointReadPin,
+    verifying_key: &VerifyingKey,
+    max_receipts: usize,
+    replay: Option<&mut HubMetadataReplay>,
 ) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError>
 where
     S::Error: 'static,
@@ -1026,6 +1042,7 @@ where
         checkpoint,
         verifying_key,
         inventory.values().map(String::as_str),
+        replay,
     )
     .await
 }
@@ -1033,7 +1050,8 @@ where
 async fn verify_tree_reference<S: AsyncObjectStore>(
     store: &S,
     reference: &HubRefBatchManifestReferenceV1,
-) -> Result<(), HubRecoveryError> {
+    remaining: usize,
+) -> Result<Vec<u8>, HubRecoveryError> {
     let key = ObjectKey::parse(&reference.object_key)
         .map_err(|_invalid_manifest| HubRecoveryError::IntegrityMismatch)?;
     let bytes = read_bounded_archive_object(
@@ -1041,7 +1059,7 @@ async fn verify_tree_reference<S: AsyncObjectStore>(
         &key,
         &reference.digest_blake3,
         None,
-        crate::version_manifest::VERSION_MANIFEST_MAX_BYTES,
+        crate::version_manifest::VERSION_MANIFEST_MAX_BYTES.min(remaining),
     )
     .await?;
     let tree = crate::HubTreeVersionManifestV1::decode(&bytes)
@@ -1057,7 +1075,7 @@ async fn verify_tree_reference<S: AsyncObjectStore>(
     {
         return Err(HubRecoveryError::IntegrityMismatch);
     }
-    Ok(())
+    Ok(bytes)
 }
 
 async fn verify_receipt_inventory<'digest, S: AsyncObjectStore>(
@@ -1065,6 +1083,7 @@ async fn verify_receipt_inventory<'digest, S: AsyncObjectStore>(
     checkpoint: HubRefStateCheckpointRecordV1,
     verifying_key: &VerifyingKey,
     receipt_digests: impl IntoIterator<Item = &'digest str>,
+    mut replay: Option<&mut HubMetadataReplay>,
 ) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError> {
     let state = &checkpoint.state;
     let mut digests = receipt_digests.into_iter();
@@ -1081,7 +1100,15 @@ async fn verify_receipt_inventory<'digest, S: AsyncObjectStore>(
         }
         let key =
             hub_ref_archive_key(&state.deployment_id, &state.repository_id, sequence, digest)?;
-        let bytes = read_verified_hub_archive_bytes(store, &key, digest, None).await?;
+        let limit = replay
+            .as_ref()
+            .map_or(MAX_HUB_REF_ARCHIVE_RECORD_BYTES, |db| {
+                db.remaining.min(MAX_HUB_REF_ARCHIVE_RECORD_BYTES)
+            });
+        let bytes = read_bounded_archive_object(store, &key, digest, None, limit).await?;
+        if let Some(db) = replay.as_deref_mut() {
+            db.charge(bytes.len())?;
+        }
         let (receipt, anchor) = if let Some(parent) = &previous {
             HubRefBatchArchiveRecordV1::decode_with_previous(&bytes, verifying_key, parent)?
         } else {
@@ -1113,7 +1140,14 @@ async fn verify_receipt_inventory<'digest, S: AsyncObjectStore>(
             .iter()
             .chain(&receipt.event.after.manifest_refs)
         {
-            verify_tree_reference(store, reference).await?;
+            let remaining = replay.as_ref().map_or(usize::MAX, |db| db.remaining);
+            let tree = verify_tree_reference(store, reference, remaining).await?;
+            if let Some(db) = replay.as_deref_mut() {
+                db.tree(&reference.revision_sha, &tree)?;
+            }
+        }
+        if let Some(db) = replay.as_deref_mut() {
+            db.apply(&receipt.event)?;
         }
         previous = Some(anchor);
     }

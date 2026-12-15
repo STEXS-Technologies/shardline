@@ -215,7 +215,7 @@ uses deployment identity and repository IDs remain opaque. Coverage is limited
 to Hub ref batches and version metadata from NDJSON and Git receive-pack. The
 per-repository signed ref checkpoint is not a catalog backfill or a full-domain
 checkpoint. There is no resumable backfill, complete archive inventory/status
-API, restore reader, or destructive restore qualification. These constraints
+API, live database restore, or destructive restore qualification. These constraints
 prevent this slice from qualifying R1/R2/R3.
 
 ## Checking a pinned repository with SQL offline
@@ -245,6 +245,30 @@ evidence of tree availability.
 A verified chain attests to the recorded ref batches. It cannot establish
 that every writer was covered, recover missing file payloads or establish
 that the supplied pin is current. Neither history reader modifies SQL.
+
+## Replaying one repository into private SQLite
+
+With the source database offline, call
+`shardline_index::replay_hub_metadata(store, pin, verifying_key, max_receipts, max_input_bytes)`.
+Use the same independently retained pin and trusted key as for verification.
+The byte budget covers receipt and tree bodies, including repeated reads.
+Checkpoint size and receipt inventory count have separate bounds. Allow
+additional memory for SQLite, decoded records and the listing adapter.
+
+Each signed batch updates the scratch ref table in one transaction. The first
+observed prior value is a baseline for that ref. Subsequent changes must match
+its previous value, including absence after deletion. Every live head must
+match the pinned checkpoint and resolve to a verified tree. A conflicting
+manifest for the same revision, a missing live tree or a mismatched head
+discards the private database. On success, inspect canonical refs with
+`head(name)` and archived trees with `revision(sha)`. Dropping the handle
+discards the database.
+
+This inspection path cannot reopen a deployment. It does not infer permissions,
+repository visibility, physical storage scope or the complete history of
+pre-SHADOW refs. An operator still needs independent payload access and
+validation, full writer coverage and the isolated restoration drill before
+claiming a recovery level.
 
 ## Failure cases that must remain fail closed
 

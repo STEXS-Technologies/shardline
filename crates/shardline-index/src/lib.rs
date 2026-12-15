@@ -103,12 +103,12 @@ pub use xet_xorb::{MAX_XET_DESCRIPTOR_CHUNKS, XetXorbChunk, XetXorbDescriptor};
 pub use dedupe::DedupeShardMapping;
 pub use deduplication_domain::DeduplicationDomain;
 pub use hub_recovery::{
-    HubRecoveryArchiveObject, HubRecoveryError, HubRecoveryMode, HubRecoveryOutboxItem,
-    HubRecoveryOutboxStore, HubRefArchiveBacklog, HubRefCheckpointSource,
+    HubMetadataReplay, HubRecoveryArchiveObject, HubRecoveryError, HubRecoveryMode,
+    HubRecoveryOutboxItem, HubRecoveryOutboxStore, HubRefArchiveBacklog, HubRefCheckpointSource,
     HubRefStateCheckpointArchiveObject, HubRefStateCheckpointReadPin, MAX_PENDING_REPOSITORY_PAGE,
     archive_next_hub_ref_event, put_hub_ref_archive_record, put_hub_ref_state_checkpoint,
     read_hub_ref_archive_record, read_hub_ref_archive_record_with_previous,
-    read_hub_ref_state_checkpoint, verify_hub_ref_checkpoint_archive,
+    read_hub_ref_state_checkpoint, replay_hub_metadata, verify_hub_ref_checkpoint_archive,
     verify_hub_ref_checkpoint_history,
 };
 pub use ids::{FileId, StoredObjectId, XorbId};

@@ -235,6 +235,57 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
     .await
     .unwrap();
     assert_eq!(verified.state, *checkpoint.state());
+    let replay = shardline_index::replay_hub_metadata(
+        &reader,
+        checkpoint.read_pin(),
+        &verifying_key,
+        2,
+        1024 * 1024,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        replay.head("main").unwrap().as_deref(),
+        Some(second_manifest.revision.sha.as_str())
+    );
+    // Resolve physical keys with the fixture's independently retained scope.
+    // The replay itself grants no read access and carries no credentials.
+    let auth = shardline_server_core::AuthorizedRepository::verify_and_authorize(
+        &LocalHmacProvider::new(TOKEN_KEY).unwrap(),
+        &token,
+        TokenScope::Write,
+    )
+    .unwrap();
+    let payload_reader = ServerObjectStore::s3(payload).unwrap();
+    for tree in [&first_manifest, &second_manifest] {
+        let restored = replay.revision(&tree.revision.sha).unwrap().unwrap();
+        assert_eq!(&restored, tree);
+        for file in &restored.files {
+            assert!(!file.is_lfs);
+            let key = shardline_protocol_adapters::lfs_object_key(&file.sha, &auth).unwrap();
+            let (content, length) = payload_reader
+                .read_object_if_present(&key, 1024)
+                .unwrap()
+                .unwrap();
+            assert_eq!(length, file.size);
+            assert_eq!(
+                ObjectIntegrity::for_bytes(&content).hash().hex_string(),
+                file.sha
+            );
+            let expected = if file.path == "first.txt" {
+                b"first bytes".as_slice()
+            } else {
+                assert_eq!(file.path, "second.txt");
+                b"second bytes".as_slice()
+            };
+            assert_eq!(content.as_slice(), expected);
+        }
+    }
+    assert!(matches!(
+        shardline_index::replay_hub_metadata(&reader, checkpoint.read_pin(), &verifying_key, 2, 1)
+            .await,
+        Err(shardline_index::HubRecoveryError::RecordTooLarge)
+    ));
     // Losing an earlier tree must fail verification even with intact receipts.
     let (_, first_key, _) = first_manifest.storage_identity().unwrap();
     shardline_storage::AsyncObjectStore::delete_if_present(&reader, &first_key)
