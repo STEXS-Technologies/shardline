@@ -20,10 +20,10 @@ and fsck machinery.
 | Work | Required result | Current disposition |
 | --- | --- | --- |
 | Integrate current main | Preserve maintenance changes and new main fixes; resolve conflicts and verify | Main a6847ad4 merged into cleanup at e6039bd8; 40 hash tests pass |
-| Contributor gate | Format, strict Clippy, dependency policy, tests, migration parity | Hosted contributor checks at `91d8f3fc` ran all ten tasks. Only `deny` and `deny-e2e` failed. See evidence below. |
+| Contributor gate | Format, strict Clippy, dependency policy, tests, migration parity | Hosted contributor checks at `1725444e` ran all ten tasks. Only `deny` and `deny-e2e` failed. See evidence below. |
 | Reliability failures | Reproduce, diagnose and fix each failure; retain negative checks | Local historical replacement passed 20/20 with published 1.12.1; adjacent replacement passed 2/2 with published 1.13.0. Hosted PostgreSQL run 49439888102 passed the complete distributed gate with separate predecessors. |
 | Historical vs adjacent compatibility | Explicit predecessor per contract; preserve 1.12.1 feature-transition assertions and qualify 1.13.0 separately | Workflow matrix separates the two. Historical selector passed 20/20; adjacent local and PostgreSQL cutover selectors passed 2/2. Direct 1.13.0 restart after current-only writes is rejected and is not a supported rollback path. |
-| Range source coherence | Same provider generation for suffix, footer and each selected member | S3 snapshot foundation committed at `bef21d23`; pins strong ETag/version and length, validates exact range response/body. Snapshot generation and malformed ETag tests pass; Conditional GET tests cover HTTP 412 after a successful footer read on both versioned and unversioned buckets. The unsupported-adapter matrix remains incomplete. |
+| Range source coherence | Same provider generation for suffix, footer and each selected member | S3 snapshot foundation committed at `bef21d23`; pins strong ETag/version and length, validates exact range response/body. Snapshot generation and malformed ETag tests pass; Conditional GET tests cover HTTP 412 after a successful footer read on both versioned and unversioned buckets. The non_snapshot_adapters_keep_strict_range_verification test covers both non-S3 adapters for logical and serialized reads. Local reads reject corruption outside the selected range and blackhole reads fail closed. |
 | Selective serialized-Xorb transfer | Opt-in; original packed bytes, exact capability scope, bounded admission, first-member verification before headers | Implemented behind `SHARDLINE_SELECTIVE_SERIALIZED_XORB_RANGES` / `server.selective_serialized_xorb_ranges`, false by default. S3 authenticated-footer v1 only; selected bytes are verified before response creation; unsupported/broad layouts retain strict whole-object path. |
 | Shared range proof | Reuse existing trusted-root/footer/member verification; no second Merkle or storage format | Both logical-file and serialized-Xorb paths share bounded snapshot-footer loading, `validate_serialized_xorb_footer`, `decode_authenticated_xorb_chunk`, and layout-bound repository coverage. No new wire format or proof engine. |
 | Range qualification | Real MinIO/local sources, malformed responses, replacement, cancellation, multi-replica/GC races, stock native clients and measured backend I/O | Actual MinIO 4 MiB incompressible fixture: cold 4 KiB native range used 3 GETs / 68,744 bytes vs 4,198,008 full-object bytes; MinIO footer/member/corruption and same-root layout-denial checks pass. An incompressible member with 8 MiB decoded / 8 MiB + 8 bytes packed falls back after suffix/footer only (2 GETs), proving the packed-fetch budget is applied before payload GET. S3 HTTP opt-in endpoint returns exact 206 bytes and denies outsider scope before provider GET. Config, server download-stream, snapshot and ETag tests pass. Raw range logs: `/home/ac/projects/.shardline-cleanup-state/release-114/selective-minio.log`. Still pending: supported stock-client matrix, broad workload/p95/p99/cost sweep, version-swap/412 and unsupported-provider fault matrix, multi-replica/GC races, and complete P0–P5 deployment qualification. |
@@ -60,6 +60,22 @@ coverage report and supported predecessor/cutover procedure.
 
 ## Hosted cleanup checkpoints (2026-12-15)
 
+- At `1725444e07c28ee9b41f37d8e37759660f960176`,
+  [CI](https://github.com/STEXS-Technologies/shardline/actions/runs/49469198348)
+  passed 8,061 selected library tests (45 skipped), the configured PostgreSQL
+  jobs, all 61 distributed and mixed-version cases and five process cuts.
+  Only `deny` and `deny-e2e` failed. The
+  [600-second reliability campaign](https://github.com/STEXS-Technologies/shardline/actions/runs/49468699531)
+  passed all seven jobs. The
+  [full E2E workflow](https://github.com/STEXS-Technologies/shardline/actions/runs/49468695584)
+  passed all 46 steps, including PostgreSQL inspection timeouts, offline Hub
+  receipt and tree verification, backlog and checkpoint CLI tests, and
+  byte-identical SDK reads. Additional client RSS was 51,212 KiB at 256 MiB
+  and 46,480 KiB at 1 GiB against the unchanged 65,536 KiB limit.
+  Reproduce with the `ci.yml`, `reliability-soak.yml` (set `duration_seconds=600`)
+  and `e2e.yml` workflow dispatches on a ref pointing to that commit.
+  The offline check uses a retained pin and key for a single repository and
+  rejects a missing earlier tree. Payload restoration remains unproven.
 - [Contributor CI](https://github.com/STEXS-Technologies/shardline/actions/runs/49431849375)
   at `91d8f3fc` passed 8,059 selected workspace library tests (45 skipped).
   The contributor runner reported only the two dependency checks as failures.
@@ -124,7 +140,7 @@ continues to run its existing mixed-version rollout contract separately.
 
 ## Dependency policy blockers
 
-At `91d8f3fc`, both graphs still select `curve25519-dalek` 4.1.3 through
+At `1725444e`, both graphs still select `curve25519-dalek` 4.1.3 through
 `ed25519-dalek` 2.2.0 ([RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620)).
 The independent 5.x upgrade does not remove that dependency. The root check
 also rejects unmaintained [`chrono` (RUSTSEC-2026-0543)](https://rustsec.org/advisories/RUSTSEC-2026-0543).

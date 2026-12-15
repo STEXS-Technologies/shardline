@@ -265,3 +265,74 @@ async fn container_term_must_match_authenticated_chunk_lengths_and_ranges() {
         assert!(collect(&store, &file(vec![chunk]), None).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn non_snapshot_adapters_keep_strict_range_verification() {
+    use crate::download_stream::{authenticated_range, prepare_xorb_byte_range};
+
+    let storage = shardline_test_support::TempStorage::new();
+    let local = shardline_storage::LocalObjectStore::open(storage.path().to_path_buf());
+    let store = ServerObjectStore::Local(local.clone());
+    // Exceed the logical selection threshold with a narrow first-member read.
+    let piece = vec![42; 64 * 1024];
+    let record = file(container(&store, &[piece.as_slice(); 17]).await);
+    let hash = &record.chunks[0].hash;
+    let key = crate::xet_adapter::xorb_object_key(hash).unwrap();
+    let range = ByteRange::new(0, 3).unwrap();
+    let pool = ExecutionPools::default_sizes().blocking_io;
+    for adapter in [&store, &ServerObjectStore::Blackhole] {
+        assert!(
+            authenticated_range::file_stream(adapter.clone(), &record, range, pool.clone())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            authenticated_range::serialized_stream(adapter, hash, range, None, pool.clone())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(
+        prepare_xorb_byte_range(
+            &ServerObjectStore::Blackhole,
+            &key,
+            hash,
+            None,
+            pool.clone()
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        collect(&ServerObjectStore::Blackhole, &record, Some(range))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        collect(&store, &record, Some(range)).await.unwrap(),
+        [42; 4]
+    );
+    let path = local.path_for_key(&key);
+    let mut packed = std::fs::read(&path).unwrap();
+    let selected = prepare_xorb_byte_range(&store, &key, hash, None, pool.clone())
+        .await
+        .unwrap()
+        .into_stream(range, None)
+        .unwrap()
+        .map_ok(|chunk| chunk.to_vec())
+        .try_concat()
+        .await
+        .unwrap();
+    assert_eq!(selected, packed[..4]);
+    // A damaged unselected member must invalidate even a valid prefix.
+    packed[usize::try_from(record.chunks[16].packed_end - 1).unwrap()] ^= 0x40;
+    std::fs::write(path, packed).unwrap();
+    assert!(
+        prepare_xorb_byte_range(&store, &key, hash, None, pool)
+            .await
+            .is_err()
+    );
+    assert!(collect(&store, &record, Some(range)).await.is_err());
+}
