@@ -746,9 +746,8 @@ async fn try_boot_chaos_stack(drill: &str) -> Option<ChaosStack> {
     if !started.status.success() {
         cleanup_compose_project(&compose_file, &project);
         eprintln!(
-            "SKIPPED: {drill} — isolated chaos stack failed to start: {}: {}",
-            started.status,
-            String::from_utf8_lossy(&started.stderr).trim()
+            "SKIPPED: {drill} — isolated chaos stack failed to start: {}",
+            started.status
         );
         return None;
     }
