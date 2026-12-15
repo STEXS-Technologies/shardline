@@ -270,6 +270,30 @@ pre-SHADOW refs. An operator still needs independent payload access and
 validation, full writer coverage and the isolated restoration drill before
 claiming a recovery level.
 
+### Reproduce the disposable source-loss drill
+
+Run from the checkout root on a machine with Docker and `pg_isready`.
+
+```bash
+cargo test --locked -p shardline-server --features docker --lib \
+  postgres_minio_shadow_ndjson_receipts_survive_router_restart -- --ignored
+```
+
+The fixture creates a repository and two NDJSON revisions across a router
+restart. It creates no SQL backup. After retaining a checkpoint pin, it
+removes its own PostgreSQL container and verifies that Docker no longer lists
+the anonymous data volume. It also removes the temporary server root. MinIO
+retains the archive and the payloads in separate prefixes.
+
+A new archive client verifies the signed chain and replays metadata into
+private SQLite. The test discovers the latest revision via `main` and the
+previous revision via its parent link. It compares both trees with pre-loss
+observations, then checks inline payload sizes, BLAKE3 digests and exact bytes
+using the independently retained repository scope. A one-byte input budget
+and a missing historical tree each fail as expected. This drill covers a
+single repository and two inline files. Live deployment reconstruction,
+derived rebuild, fsck and broader payload coverage remain separate gates.
+
 ## Failure cases that must remain fail closed
 
 - Crash before SQL commit: no outbox means no receipt; a prepared manifest is

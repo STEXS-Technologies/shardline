@@ -208,6 +208,41 @@ impl DockerLocalStack {
         format!("{prefix}/{unix_nanos}")
     }
 
+    /// Removes this stack's disposable Postgres container and its anonymous
+    /// data volume while leaving object storage available for recovery drills.
+    /// The removed service cannot be restarted.
+    ///
+    /// # Errors
+    /// Returns an error if the fixture has no Postgres service or if Docker
+    /// cannot remove it. On Docker failure, Drop can still retry cleanup.
+    pub fn remove_postgres_fixture(&mut self) -> Result<(), IoError> {
+        let service = self
+            .postgres
+            .as_ref()
+            .ok_or_else(|| IoError::new(ErrorKind::NotFound, "postgres is not configured"))?;
+        let volume = fixture_data_volume(&service.container_name)?;
+        remove_container(&service.container_name)?;
+        self.postgres = None;
+        // A missing container alone does not establish data loss. Require a
+        // successful Docker query so daemon failures cannot count as absence.
+        let output = run_command_checked(
+            Command::new("docker").args([
+                "volume",
+                "ls",
+                "--quiet",
+                "--filter",
+                &format!("name={volume}"),
+            ]),
+            "verify Postgres fixture volume removal",
+        )?;
+        if !output.stdout.is_empty() {
+            return Err(IoError::other(
+                "Postgres fixture data volume survived removal",
+            ));
+        }
+        Ok(())
+    }
+
     /// Stops the Postgres service while retaining its container and data for a
     /// later [`Self::start_postgres`] call.
     ///
@@ -653,6 +688,28 @@ fn docker_published_port(container_name: &str, container_port: u16) -> Result<u1
     raw_port
         .parse::<u16>()
         .map_err(|error| IoError::new(ErrorKind::InvalidData, error))
+}
+
+fn fixture_data_volume(container: &str) -> Result<String, IoError> {
+    let output = run_command_checked(
+        Command::new("docker").args([
+            "inspect",
+            "--format",
+            "{{range .Mounts}}{{if eq .Type \"volume\"}}{{println .Name}}{{end}}{{end}}",
+            container,
+        ]),
+        "inspect owned fixture volumes",
+    )?;
+    let names = String::from_utf8(output.stdout)
+        .map_err(|error| IoError::new(ErrorKind::InvalidData, error))?;
+    let mut volumes = names.lines().filter(|name| !name.is_empty());
+    let first = volumes
+        .next()
+        .ok_or_else(|| IoError::other("fixture has no data volume"))?;
+    if volumes.next().is_some() {
+        return Err(IoError::other("fixture has multiple data volumes"));
+    }
+    Ok(first.to_owned())
 }
 
 fn remove_container(container_name: &str) -> Result<(), IoError> {

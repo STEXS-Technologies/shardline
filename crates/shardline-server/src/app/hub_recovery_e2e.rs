@@ -81,7 +81,7 @@ impl RunningServer {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires disposable PostgreSQL and MinIO containers"]
 async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
-    let stack = DockerLocalStack::builder()
+    let mut stack = DockerLocalStack::builder()
         .with_postgres()
         .with_minio()
         .start()
@@ -220,34 +220,47 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
         .await
         .unwrap();
     assert_eq!(checkpoint.read_pin().archived_sequence(), 2);
+    let retained_pin = checkpoint.read_pin().clone();
+    let expected_state = checkpoint.state().clone();
+    drop(checkpoint);
     pool.close().await;
-    stack.stop_postgres().unwrap();
+    // No database backup is created. Remove the disposable service and its
+    // anonymous volume, plus any server-local state, before archive replay.
+    stack.remove_postgres_fixture().unwrap();
+    assert!(stack.postgres_url().is_none());
+    temp.close().unwrap();
 
-    // A fresh archive client needs only the pin and public key.
-    // Keep PostgreSQL offline throughout the verification.
+    // The scratch database is derived solely from the archive, pin and
+    // verification key. Pre-loss observations are used only for assertions.
     let reader = shardline_storage::S3ObjectStore::new(archive).unwrap();
     let verified = shardline_index::verify_hub_ref_checkpoint_archive(
         &reader,
-        checkpoint.read_pin(),
+        &retained_pin,
         &verifying_key,
         2,
     )
     .await
     .unwrap();
-    assert_eq!(verified.state, *checkpoint.state());
+    assert_eq!(verified.state, expected_state);
     let replay = shardline_index::replay_hub_metadata(
         &reader,
-        checkpoint.read_pin(),
+        &retained_pin,
         &verifying_key,
         2,
         1024 * 1024,
     )
     .await
     .unwrap();
-    assert_eq!(
-        replay.head("main").unwrap().as_deref(),
-        Some(second_manifest.revision.sha.as_str())
-    );
+    // Discover both revisions from the restored head and parent link. No
+    // revision ID from the original server is used as a lookup key.
+    let head = replay.head("main").unwrap().unwrap();
+    let latest = replay.revision(&head).unwrap().unwrap();
+    let parent = replay
+        .revision(latest.revision.parent_sha.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest, second_manifest);
+    assert_eq!(parent, first_manifest);
     // Resolve physical keys with the fixture's independently retained scope.
     // The replay itself grants no read access and carries no credentials.
     let auth = shardline_server_core::AuthorizedRepository::verify_and_authorize(
@@ -257,9 +270,7 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
     )
     .unwrap();
     let payload_reader = ServerObjectStore::s3(payload).unwrap();
-    for tree in [&first_manifest, &second_manifest] {
-        let restored = replay.revision(&tree.revision.sha).unwrap().unwrap();
-        assert_eq!(&restored, tree);
+    for restored in [&parent, &latest] {
         for file in &restored.files {
             assert!(!file.is_lfs);
             let key = shardline_protocol_adapters::lfs_object_key(&file.sha, &auth).unwrap();
@@ -282,19 +293,18 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
         }
     }
     assert!(matches!(
-        shardline_index::replay_hub_metadata(&reader, checkpoint.read_pin(), &verifying_key, 2, 1)
-            .await,
+        shardline_index::replay_hub_metadata(&reader, &retained_pin, &verifying_key, 2, 1).await,
         Err(shardline_index::HubRecoveryError::RecordTooLarge)
     ));
     // Losing an earlier tree must fail verification even with intact receipts.
-    let (_, first_key, _) = first_manifest.storage_identity().unwrap();
+    let (_, first_key, _) = parent.storage_identity().unwrap();
     shardline_storage::AsyncObjectStore::delete_if_present(&reader, &first_key)
         .await
         .unwrap();
     assert!(matches!(
         shardline_index::verify_hub_ref_checkpoint_archive(
             &reader,
-            checkpoint.read_pin(),
+            &retained_pin,
             &verifying_key,
             2
         )

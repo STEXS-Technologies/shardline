@@ -22,22 +22,7 @@ fn teardown_removes_owned_anonymous_data_volumes() -> Result<(), IoError> {
     ];
     let mut volumes = Vec::new();
     for container in containers {
-        let output = run_command_checked(
-            Command::new("docker").args([
-                "inspect",
-                "--format",
-                "{{range .Mounts}}{{if eq .Type \"volume\"}}{{println .Name}}{{end}}{{end}}",
-                container,
-            ]),
-            "inspect owned fixture volumes",
-        )?;
-        let names = String::from_utf8(output.stdout)
-            .map_err(|error| IoError::new(ErrorKind::InvalidData, error))?;
-        let names: Vec<_> = names.lines().filter(|name| !name.is_empty()).collect();
-        if names.len() != 1 {
-            return Err(IoError::other("fixture must exercise its data volume"));
-        }
-        volumes.extend(names.into_iter().map(str::to_owned));
+        volumes.push(fixture_data_volume(container)?);
     }
     drop(stack);
     let mut leaked = 0;
