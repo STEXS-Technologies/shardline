@@ -48,7 +48,7 @@ use crate::retry::{RetryContext, RetryPolicy, RetryScope};
 use crate::session::DownloadSessionInner;
 use crate::shard::{
     MDB_CHUNK_WITH_GLOBAL_DEDUP_FLAG, ShardFileEntry, ShardSegment, ShardXorb, ShardXorbChunk,
-    find_chunk_in_xorbs, parse_shard_xorbs, serialize_shard_iter,
+    find_chunk_owner, parse_shard_xorbs, serialize_shard_iter,
 };
 use crate::transfer::TransferClient;
 use crate::xorb_build::{
@@ -584,7 +584,7 @@ impl FileUploadPipeline {
                 .await?;
             if let DedupOutcome::Present { shard_body } = outcome
                 && let Ok(xorbs) = parse_shard_xorbs(&shard_body)
-                && let Some((xorb, index)) = find_chunk_in_xorbs(&xorbs, hash)
+                && let Some((xorb, index)) = find_chunk_owner(xorbs, hash)
             {
                 let location = ChunkLocation {
                     xorb_hash: xorb.xorb_hash,
@@ -596,7 +596,7 @@ impl FileUploadPipeline {
                     // Import only absent xorb info, marking the referenced
                     // chunk for server re-indexing after global dedup.
                     state.xorb_infos.entry(xorb.xorb_hash).or_insert_with(|| {
-                        let mut imported = xorb.clone();
+                        let mut imported = xorb;
                         if let Some(imported_chunk) = imported
                             .chunks
                             .get_mut(usize::try_from(index).unwrap_or(usize::MAX))

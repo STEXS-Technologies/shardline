@@ -251,8 +251,18 @@ pub fn find_chunk_in_xorbs<'shard>(
     xorbs: &'shard [ShardXorb],
     chunk_hash: &MerkleHash,
 ) -> Option<(&'shard ShardXorb, u32)> {
-    xorbs.iter().find_map(|xorb| {
-        xorb.chunks
+    find_chunk_owner(xorbs, chunk_hash)
+}
+
+// Accept owned shards on the upload path so the matched chunk table can move
+// into the session without a deep copy. Borrowed lookups keep the same order.
+pub(crate) fn find_chunk_owner<T: std::borrow::Borrow<ShardXorb>>(
+    xorbs: impl IntoIterator<Item = T>,
+    chunk_hash: &MerkleHash,
+) -> Option<(T, u32)> {
+    xorbs.into_iter().find_map(|xorb| {
+        xorb.borrow()
+            .chunks
             .iter()
             .position(|chunk| chunk.chunk_hash == *chunk_hash)
             .map(|index| (xorb, index as u32))
@@ -474,6 +484,12 @@ mod tests {
         assert_eq!(xorb.xorb_hash, x1);
         assert_eq!(index, 0);
         assert!(find_chunk_in_xorbs(&parsed, &compute_data_hash(b"absent")).is_none());
+
+        let chunks = xorb.chunks.as_ptr();
+        let (owned, index) = super::find_chunk_owner(parsed, &c2).unwrap();
+        assert_eq!(owned.xorb_hash, x1);
+        assert_eq!(index, 1);
+        assert_eq!(owned.chunks.as_ptr(), chunks);
     }
 
     #[test]
