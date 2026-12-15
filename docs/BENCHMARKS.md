@@ -6772,3 +6772,38 @@ scope updates, exact replay, authoritative payload retention and rollback.
 Logs, the CPU profile and preliminary SQL experiments are retained in the
 `hosted-39c86a9e` evidence directory above under `domain-once-*`,
 `gib-timeout-local-reproduction.log`, and `gib-setup*`.
+
+## Selective serialized Xorb reads on MinIO (2026-12-15)
+
+The harness at `ea31161` was run three times on one Linux cloud development
+machine using Rust 1.100.1 and the test profile without debug info. Each run
+started disposable MinIO and a counting proxy, wrote the same seeded 4 MiB
+payload in 64 KiB members, then read the full 4,198,008-byte serialized object
+as a correctness reference. Each row below used 100 deterministic offsets
+per run, including reads across member boundaries. Every response matched the
+corresponding serialized bytes. Timing covers the authenticated stream from
+creation through body consumption, excluding the final comparison. It excludes
+public HTTP routing and client network latency.
+
+```bash
+for sample in 1 2 3; do
+  CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -p shardline-server \
+    --features docker --lib measure_serialized_ranges_on_minio \
+    -- --ignored --nocapture || exit 1
+done
+```
+
+GETs and response body bytes are per 100 reads, identical across the three
+runs. Latencies are medians of the three per-run nearest-rank percentiles.
+
+| Range | In flight | GETs | Backend bytes | p50 ms | p95 ms | p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 KiB | 1 | 309 | 7,464,296 | 18.944 | 34.178 | 62.030 |
+| 4 KiB | 4 | 309 | 7,464,296 | 19.128 | 30.905 | 34.685 |
+| 256 KiB | 1 | 699 | 33,026,456 | 38.972 | 68.709 | 160.445 |
+| 256 KiB | 4 | 699 | 33,026,456 | 48.075 | 67.881 | 70.587 |
+
+A whole-object read per request would transfer 419,800,800 bytes per row
+with 100 GETs. Selective reads trade extra requests for fewer bytes. The
+single-reader 256 KiB p99 varied from 68.765 to 324.116 ms. These small samples
+cannot establish a concurrency speedup, production latency or a price saving.
