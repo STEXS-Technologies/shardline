@@ -2128,24 +2128,38 @@ async fn handler_resolve_file_not_found() {
 // lfs_batch
 // ------------------------------------------------------------------
 
+fn single_upload_batch(
+    oid: &str,
+    size: u64,
+    transfers: Vec<String>,
+    hash_algo: Option<String>,
+) -> LfsBatchRequest {
+    LfsBatchRequest {
+        operation: LfsBatchOperation::Upload,
+        ref_: LfsBatchRef {
+            name: "main".into(),
+        },
+        objects: vec![LfsObjectRequest {
+            oid: oid.into(),
+            size,
+        }],
+        transfers,
+        hash_algo,
+    }
+}
+
 #[tokio::test]
 async fn handler_lfs_batch_upload_new_object() {
     let (_td, state) = make_test_state();
     let result = lfs_batch(
         State(state.clone()),
         test_repo(&state, &HeaderMap::new()),
-        Json(LfsBatchRequest {
-            operation: LfsBatchOperation::Upload,
-            ref_: LfsBatchRef {
-                name: "main".into(),
-            },
-            objects: vec![LfsObjectRequest {
-                oid: "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0".into(),
-                size: 1000,
-            }],
-            transfers: Vec::new(),
-            hash_algo: None,
-        }),
+        Json(single_upload_batch(
+            "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0",
+            1000,
+            Vec::new(),
+            None,
+        )),
     )
     .await
     .unwrap();
@@ -2180,18 +2194,12 @@ async fn handler_lfs_batch_propagates_object_store_existence_failures() {
     let result = lfs_batch(
         State(state.clone()),
         test_repo(&state, &HeaderMap::new()),
-        Json(LfsBatchRequest {
-            operation: LfsBatchOperation::Upload,
-            ref_: LfsBatchRef {
-                name: "main".into(),
-            },
-            objects: vec![LfsObjectRequest {
-                oid: "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0".into(),
-                size: 1000,
-            }],
-            transfers: Vec::new(),
-            hash_algo: None,
-        }),
+        Json(single_upload_batch(
+            "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0",
+            1000,
+            Vec::new(),
+            None,
+        )),
     )
     .await;
     assert!(matches!(result, Err(HubApiError::CasError(_))));
@@ -2203,18 +2211,12 @@ async fn handler_lfs_batch_does_not_mint_upload_capability_from_read_only_token(
     let result = lfs_batch(
         State(state.clone()),
         test_repo(&state, &alice_headers()),
-        Json(LfsBatchRequest {
-            operation: LfsBatchOperation::Upload,
-            ref_: LfsBatchRef {
-                name: "main".into(),
-            },
-            objects: vec![LfsObjectRequest {
-                oid: "7171717171717171717171717171717171717171717171717171717171717171".into(),
-                size: 9,
-            }],
-            transfers: Vec::new(),
-            hash_algo: None,
-        }),
+        Json(single_upload_batch(
+            "7171717171717171717171717171717171717171717171717171717171717171",
+            9,
+            Vec::new(),
+            None,
+        )),
     )
     .await;
     assert!(matches!(result, Err(HubApiError::Forbidden)));
@@ -2428,18 +2430,12 @@ async fn handler_lfs_batch_prefers_xet_when_offered_with_write_auth() {
     let result = lfs_batch(
         State(state.clone()),
         test_repo(&state, &headers),
-        Json(LfsBatchRequest {
-            operation: LfsBatchOperation::Upload,
-            ref_: LfsBatchRef {
-                name: "main".into(),
-            },
-            objects: vec![LfsObjectRequest {
-                oid: "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0".into(),
-                size: 1000,
-            }],
-            transfers: vec!["basic".into(), "multipart".into(), "xet".into()],
-            hash_algo: None,
-        }),
+        Json(single_upload_batch(
+            "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+            1000,
+            vec!["basic".into(), "multipart".into(), "xet".into()],
+            None,
+        )),
     )
     .await
     .unwrap();
@@ -2468,18 +2464,12 @@ async fn handler_lfs_batch_xet_transfer_falls_back_without_auth() {
     let result = lfs_batch(
         State(state.clone()),
         test_repo(&state, &HeaderMap::new()),
-        Json(LfsBatchRequest {
-            operation: LfsBatchOperation::Upload,
-            ref_: LfsBatchRef {
-                name: "main".into(),
-            },
-            objects: vec![LfsObjectRequest {
-                oid: "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0".into(),
-                size: 1000,
-            }],
-            transfers: vec!["xet".into(), "basic".into()],
-            hash_algo: None,
-        }),
+        Json(single_upload_batch(
+            "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+            1000,
+            vec!["xet".into(), "basic".into()],
+            None,
+        )),
     )
     .await
     .unwrap();
@@ -2499,18 +2489,12 @@ async fn handler_lfs_batch_rejects_xet_only_without_cas_auth() {
     let result = lfs_batch(
         State(state.clone()),
         test_repo(&state, &HeaderMap::new()),
-        Json(LfsBatchRequest {
-            operation: LfsBatchOperation::Upload,
-            ref_: LfsBatchRef {
-                name: "main".into(),
-            },
-            objects: vec![LfsObjectRequest {
-                oid: "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1".into(),
-                size: 1000,
-            }],
-            transfers: vec!["xet".into()],
-            hash_algo: None,
-        }),
+        Json(single_upload_batch(
+            "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            1000,
+            vec!["xet".into()],
+            None,
+        )),
     )
     .await;
     assert!(
@@ -2550,18 +2534,12 @@ async fn handler_lfs_batch_rejects_unsupported_hash_algo() {
     let result = lfs_batch(
         State(state.clone()),
         test_repo(&state, &HeaderMap::new()),
-        Json(LfsBatchRequest {
-            operation: LfsBatchOperation::Upload,
-            ref_: LfsBatchRef {
-                name: "main".into(),
-            },
-            objects: vec![LfsObjectRequest {
-                oid: "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0".into(),
-                size: 1000,
-            }],
-            transfers: Vec::new(),
-            hash_algo: Some("md5".into()),
-        }),
+        Json(single_upload_batch(
+            "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+            1000,
+            Vec::new(),
+            Some("md5".into()),
+        )),
     )
     .await;
     assert!(result.is_err(), "should reject md5 hash algorithm");
@@ -2626,18 +2604,12 @@ async fn handler_lfs_batch_xet_upload_missing_reconstruction_requires_upload_act
     let result = lfs_batch(
         State(state.clone()),
         test_repo(&state, &headers),
-        Json(LfsBatchRequest {
-            operation: LfsBatchOperation::Upload,
-            ref_: LfsBatchRef {
-                name: "main".into(),
-            },
-            objects: vec![LfsObjectRequest {
-                oid: "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0".into(),
-                size: 1000,
-            }],
-            transfers: vec!["xet".into()],
-            hash_algo: None,
-        }),
+        Json(single_upload_batch(
+            "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0",
+            1000,
+            vec!["xet".into()],
+            None,
+        )),
     )
     .await
     .unwrap();
@@ -2652,18 +2624,12 @@ async fn handler_lfs_batch_returns_hash_algo() {
     let result = lfs_batch(
         State(state.clone()),
         test_repo(&state, &HeaderMap::new()),
-        Json(LfsBatchRequest {
-            operation: LfsBatchOperation::Upload,
-            ref_: LfsBatchRef {
-                name: "main".into(),
-            },
-            objects: vec![LfsObjectRequest {
-                oid: "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0".into(),
-                size: 1000,
-            }],
-            transfers: Vec::new(),
-            hash_algo: None,
-        }),
+        Json(single_upload_batch(
+            "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+            1000,
+            Vec::new(),
+            None,
+        )),
     )
     .await
     .unwrap();

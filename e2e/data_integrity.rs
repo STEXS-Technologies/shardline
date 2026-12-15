@@ -1997,6 +1997,31 @@ async fn lfs_head_returns_content_length() {
     server.abort();
 }
 
+async fn upload_oci_config(
+    client: &Client,
+    base_url: &str,
+    repo: &str,
+    token: &str,
+    config: &'static [u8],
+) -> String {
+    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
+    let response = client
+        .post(format!(
+            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
+        ))
+        .header("Authorization", format!("Bearer {token}"))
+        .body(config)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "config upload failed: {}",
+        response.status()
+    );
+    config_digest
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn oci_push_manifest_with_empty_layers() {
     let (base_url, server) = start_server().await.unwrap();
@@ -2005,16 +2030,7 @@ async fn oci_push_manifest_with_empty_layers() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let manifest = serde_json::json!({
         "schemaVersion": 2,
@@ -2236,10 +2252,6 @@ async fn dedup_same_content_uploaded_ten_times() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dedup_append_one_byte() {
-    let (base_url, server) = start_server().await.unwrap();
-    let token = mint_token("test-subject", "test-owner", "test-repo", "main").unwrap();
-    let client = Client::new();
-
     let original = b"dedup append test content";
     let modified = {
         let mut m = original.to_vec();
@@ -2247,53 +2259,43 @@ async fn dedup_append_one_byte() {
         m
     };
 
+    assert_distinct_lfs_contents_round_trip(original, modified).await;
+}
+
+async fn assert_distinct_lfs_contents_round_trip(original: &[u8], modified: Vec<u8>) {
+    let (base_url, server) = start_server().await.unwrap();
+    let token = mint_token("test-subject", "test-owner", "test-repo", "main").unwrap();
+    let client = Client::new();
     let oid_orig = hex::encode(sha2::Sha256::digest(original));
     let oid_mod = hex::encode(sha2::Sha256::digest(&modified));
 
-    client
-        .put(format!("{base_url}/v1/lfs/objects/{oid_orig}"))
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Content-Type", "application/octet-stream")
-        .body(original.to_vec())
-        .send()
-        .await
-        .unwrap();
-    client
-        .put(format!("{base_url}/v1/lfs/objects/{oid_mod}"))
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Content-Type", "application/octet-stream")
-        .body(modified.clone())
-        .send()
-        .await
-        .unwrap();
+    for (oid, content) in [(&oid_orig, original), (&oid_mod, modified.as_slice())] {
+        let response = client
+            .put(format!("{base_url}/v1/lfs/objects/{oid}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/octet-stream")
+            .body(content.to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "upload of {oid}");
+    }
 
-    let orig_dl = client
-        .get(format!("{base_url}/v1/lfs/objects/{oid_orig}"))
-        .header("Authorization", format!("Bearer {token}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(orig_dl.status(), 200);
-    assert_eq!(orig_dl.bytes().await.unwrap().as_ref(), original);
-
-    let mod_dl = client
-        .get(format!("{base_url}/v1/lfs/objects/{oid_mod}"))
-        .header("Authorization", format!("Bearer {token}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(mod_dl.status(), 200);
-    assert_eq!(mod_dl.bytes().await.unwrap().as_ref(), modified.as_slice());
-
+    for (oid, expected) in [(&oid_orig, original), (&oid_mod, modified.as_slice())] {
+        let response = client
+            .get(format!("{base_url}/v1/lfs/objects/{oid}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "download of {oid}");
+        assert_eq!(response.bytes().await.unwrap().as_ref(), expected);
+    }
     server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dedup_prepend_one_byte() {
-    let (base_url, server) = start_server().await.unwrap();
-    let token = mint_token("test-subject", "test-owner", "test-repo", "main").unwrap();
-    let client = Client::new();
-
     let original = b"dedup prepend test content";
     let modified = {
         let mut m = vec![b'@'];
@@ -2301,45 +2303,7 @@ async fn dedup_prepend_one_byte() {
         m
     };
 
-    let oid_orig = hex::encode(sha2::Sha256::digest(original));
-    let oid_mod = hex::encode(sha2::Sha256::digest(&modified));
-
-    client
-        .put(format!("{base_url}/v1/lfs/objects/{oid_orig}"))
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Content-Type", "application/octet-stream")
-        .body(original.to_vec())
-        .send()
-        .await
-        .unwrap();
-    client
-        .put(format!("{base_url}/v1/lfs/objects/{oid_mod}"))
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Content-Type", "application/octet-stream")
-        .body(modified.clone())
-        .send()
-        .await
-        .unwrap();
-
-    let orig_dl = client
-        .get(format!("{base_url}/v1/lfs/objects/{oid_orig}"))
-        .header("Authorization", format!("Bearer {token}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(orig_dl.status(), 200);
-    assert_eq!(orig_dl.bytes().await.unwrap().as_ref(), original);
-
-    let mod_dl = client
-        .get(format!("{base_url}/v1/lfs/objects/{oid_mod}"))
-        .header("Authorization", format!("Bearer {token}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(mod_dl.status(), 200);
-    assert_eq!(mod_dl.bytes().await.unwrap().as_ref(), modified.as_slice());
-
-    server.abort();
+    assert_distinct_lfs_contents_round_trip(original, modified).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2459,16 +2423,7 @@ async fn oci_push_and_pull_manifest_by_tag() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let manifest = serde_json::json!({
         "schemaVersion": 2,
@@ -2512,16 +2467,7 @@ async fn oci_manifest_pull_by_digest_returns_200() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let manifest = serde_json::json!({
         "schemaVersion": 2,
@@ -2605,16 +2551,7 @@ async fn oci_delete_manifest_removes_tag() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let manifest = serde_json::json!({
         "schemaVersion": 2,
@@ -3750,16 +3687,7 @@ async fn oci_manifest_list_tags_pagination() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let manifest = serde_json::json!({
         "schemaVersion": 2,
@@ -3807,16 +3735,7 @@ async fn oci_manifest_push_with_annotations() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let manifest = serde_json::json!({
         "schemaVersion": 2,
@@ -3873,16 +3792,7 @@ async fn oci_manifest_corrupt_digest_rejected() {
 
     // Push a config blob and a manifest, then try to pull by wrong digest
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let manifest = serde_json::json!({
         "schemaVersion": 2,
@@ -4038,16 +3948,7 @@ async fn oci_delete_blob_referenced_rejected() {
 
     // Push a config blob
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     // Push a manifest referencing the config blob
     let manifest = serde_json::json!({
@@ -4765,16 +4666,7 @@ async fn oci_push_image_index() {
 
     // Push a config blob
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     // Push a child manifest
     let child_manifest = serde_json::json!({
@@ -4959,16 +4851,7 @@ async fn oci_head_manifest_by_tag_returns_digest() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let manifest = serde_json::json!({
         "schemaVersion": 2,
@@ -5102,16 +4985,7 @@ async fn oci_docker_schema2_manifest() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let manifest = serde_json::json!({
         "schemaVersion": 2,
@@ -5322,16 +5196,7 @@ async fn oci_head_manifest_by_digest_returns_content_type() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let manifest = serde_json::json!({
         "schemaVersion": 2,
@@ -6390,16 +6255,7 @@ async fn oci_manifest_push_by_tag_and_digest() {
     let client = Client::new();
     let repo = "test-owner/test-repo";
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
     let manifest = serde_json::json!({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
         "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": config_digest, "size": config.len()}, "layers": []});
     let bytes = serde_json::to_vec(&manifest).unwrap();
@@ -6437,16 +6293,7 @@ async fn oci_tag_list_empty_after_delete() {
     let client = Client::new();
     let repo = "test-owner/test-repo";
     let config = br#"{"arch":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
     let manifest = serde_json::json!({"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",
         "config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":config_digest,"size":config.len()},"layers":[]});
     let bytes = serde_json::to_vec(&manifest).unwrap();
@@ -6784,16 +6631,7 @@ async fn oci_tags_list_pagination_limit() {
     let client = Client::new();
     let repo = "test-owner/test-repo";
     let config = br#"{"arch":"amd64"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
     for i in 0..3 {
         let manifest = serde_json::json!({"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",
             "config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":config_digest,"size":config.len()},"layers":[]});
@@ -7702,16 +7540,7 @@ async fn oci_tags_list_pagination_exact_count() {
     let client = Client::new();
     let repo = "test-owner/test-repo";
     let config = br#"{"arch":"amd64"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
     for i in 0..5 {
         let manifest = serde_json::json!({"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",
             "config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":config_digest,"size":config.len()},"layers":[]});
@@ -8190,16 +8019,7 @@ async fn oci_manifest_update_preserves_previous_version() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"arch":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     // Push manifest v1 to tag
     let manifest_v1 = serde_json::json!({"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",
@@ -8284,16 +8104,7 @@ async fn oci_manifest_blob_referential_integrity() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"arch":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let layer = br#"hello layer data"#;
     let layer_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(layer)));
@@ -8548,16 +8359,7 @@ async fn concurrent_manifest_push_and_pull() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"arch":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let manifest = serde_json::json!({"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",
         "config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":config_digest,"size":config.len()},"layers":[]});
@@ -9078,16 +8880,7 @@ async fn oci_push_manifest_with_subject_referrer() {
     let repo = "test-owner/test-repo";
 
     let config = br#"{"arch":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     // Push manifest without subject first
     let manifest = serde_json::json!({"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",
@@ -11235,16 +11028,7 @@ async fn oci_manifest_push_pull_roundtrip() {
 
     // Push a config blob first.
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     // Build and push a manifest referencing the config.
     let manifest = serde_json::json!({
@@ -11747,16 +11531,7 @@ async fn oci_manifest_with_nonexistent_subject_is_accepted() {
 
     // Push a config blob
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     // Push a manifest with a subject field pointing to a non-existent digest
     let nonexistent_subject_digest =
@@ -11816,16 +11591,7 @@ async fn oci_tag_list_n_zero_returns_empty_200() {
 
     // Push a config and a manifest so the repo isn't empty
     let config = br#"{"architecture":"amd64","os":"linux"}"#;
-    let config_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(config)));
-    client
-        .post(format!(
-            "{base_url}/v2/{repo}/blobs/uploads?digest={config_digest}"
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .body(config.to_vec())
-        .send()
-        .await
-        .unwrap();
+    let config_digest = upload_oci_config(&client, &base_url, repo, &token, config).await;
 
     let manifest = serde_json::json!({
         "schemaVersion": 2,

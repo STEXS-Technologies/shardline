@@ -49,6 +49,24 @@ use shardline_xet_core::merklehash::compute_data_hash;
 // Test scaffolding
 // ---------------------------------------------------------------------------
 
+async fn create_public_hub_repo(app: &Router, kind: &str, name: &str) {
+    let create = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/repos/create")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"type":kind,"name":name,"private":false}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create.status(), StatusCode::CREATED);
+}
+
 /// Builds a minimal Axum [`Router`] wired to the given `frontends` backed by a
 /// fresh [`TempDir`].  Authentication is **disabled** so every route handler
 /// skips token validation.
@@ -8309,22 +8327,7 @@ async fn hub_delete_repo_removes_repo() {
 async fn hub_repo_delete_compat_removes_repo() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"cd-team/cd-model","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "cd-team/cd-model").await;
 
     let del = app
         .clone()
@@ -8433,22 +8436,7 @@ async fn hub_revisions_lists_initial_revision() {
 async fn hub_singular_revision_info_returns_revision() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"ri-team/ri-model","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "ri-team/ri-model").await;
 
     // GET /api/models/ri-team/ri-model/revision/main — singular revision endpoint
     let resp = app
@@ -8588,22 +8576,7 @@ async fn hub_tree_returns_file_listing() {
 async fn hub_tree_root_returns_file_listing_without_trailing_path() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"tr-team/tr-model","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "tr-team/tr-model").await;
 
     // GET /api/models/tr-team/tr-model/tree/main — no trailing path
     let resp = app
@@ -9431,22 +9404,7 @@ async fn hub_modelcard_returns_readme_markdown() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
     // Create a model repo
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"mc-team/mc-model","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "mc-team/mc-model").await;
 
     // Commit a README.md so the modelcard has something to return
     let readme_content = b"# Test Model\n\nThis is a test model card.";
@@ -9503,22 +9461,7 @@ async fn hub_modelcard_not_found_without_readme() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
     // Create a repo but do NOT commit a README.md
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"mc-team/no-readme","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "mc-team/no-readme").await;
 
     // GET modelcard — no README.md committed → 404
     let resp = app
@@ -9542,22 +9485,7 @@ async fn hub_commit_creates_new_revision() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
     // Create a repo
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"cm-team/cm-model","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "cm-team/cm-model").await;
 
     // Commit an inline file via NDJSON
     let content_b64 = STANDARD.encode(b"Hello, commit test!");
@@ -9590,22 +9518,7 @@ async fn hub_commit_creates_new_revision() {
 async fn hub_commit_rejects_wrong_content_type() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"cm-team/ct-reject","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "cm-team/ct-reject").await;
 
     // Send commit with wrong Content-Type → should be rejected
     let resp = app
@@ -9631,22 +9544,7 @@ async fn hub_resolve_file_returns_inline_content() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
     // Create repo
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"rs-team/rs-model","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "rs-team/rs-model").await;
 
     // Commit a small file
     let file_content = b"resolve-me-content";
@@ -9700,22 +9598,7 @@ async fn hub_resolve_file_not_found() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
     // Create repo (no files committed)
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"rs-team/rs-empty","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "rs-team/rs-empty").await;
 
     // Resolve a non-existent file → 404
     let resp = app
@@ -9844,22 +9727,7 @@ async fn hub_lfs_download_not_found() {
 async fn hub_resolve_model_file_shorthand() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"ms-team/ms-model","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "ms-team/ms-model").await;
 
     // Commit a file
     let file_content = b"model-shorthand-test";
@@ -9911,22 +9779,7 @@ async fn hub_dataset_parquet_returns_empty_for_fresh_dataset() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
     // Create a dataset repo
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"dataset","name":"pq-team/pq-empty","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "dataset", "pq-team/pq-empty").await;
 
     // GET parquet endpoint — fresh dataset returns empty files list
     let resp = app
@@ -9952,22 +9805,7 @@ async fn hub_dataset_parquet_rejects_non_dataset() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
     // Create a model repo (not a dataset)
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"pq-team/pq-model","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "pq-team/pq-model").await;
 
     // GET dataset parquet endpoint on a model repo → 400 error
     let resp = app
@@ -9993,22 +9831,7 @@ async fn hub_webhooks_create_list_delete() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
     // Create a repo
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"wh-team/wh-model","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "wh-team/wh-model").await;
 
     // Step 1: Create a webhook
     let webhook_url = "https://hooks.example.com/shardline";
@@ -10099,22 +9922,7 @@ async fn hub_webhooks_duplicate_url_returns_409() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
     // Create a repo
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"dup-wh-team/dup-wh-model","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "dup-wh-team/dup-wh-model").await;
 
     let webhook_url = "https://hooks.example.com/dup-webhook";
     let body = serde_json::json!({"url": webhook_url, "events": ["push"]}).to_string();
@@ -10160,22 +9968,7 @@ async fn hub_webhooks_list_empty_for_repo_without_webhooks() {
     let (app, _tmp) = test_app(&[ServerFrontend::Hub]).await;
 
     // Create a repo without adding any webhooks
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"wh-team/wh-no-hooks","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "wh-team/wh-no-hooks").await;
 
     // List webhooks — should return empty list
     let list = app
@@ -10296,22 +10089,7 @@ async fn hub_commit_to_recreated_repo() {
     let model_path = format!("{ns}/{name}");
 
     // Create repo
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":&model_path,"private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", &model_path).await;
 
     // DELETE the repo
     let delete = app
@@ -10395,22 +10173,7 @@ async fn hub_commit_wrong_parent() {
     let model_path = format!("{ns}/{name}");
 
     // Create repo
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":&model_path,"private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", &model_path).await;
 
     // Commit with a made-up parentCommit that doesn't exist
     let content_b64 = STANDARD.encode(b"wrong parent test");
@@ -10450,22 +10213,7 @@ async fn hub_webhooks_create_delete_recreate_same_url() {
     let model_path = format!("{ns}/{name}");
 
     // Create repo
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":&model_path,"private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", &model_path).await;
 
     let webhook_url = "https://hooks.example.com/recreate-webhook";
 
@@ -10703,22 +10451,7 @@ async fn hub_and_xet_without_provider_tokens() {
     assert_eq!(healthz.status(), StatusCode::OK);
 
     // Hub repo creation should work
-    let create = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/repos/create")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({"type":"model","name":"hx-team/hx-model","private":false})
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(create.status(), StatusCode::CREATED);
+    create_public_hub_repo(&app, "model", "hx-team/hx-model").await;
 
     // Xet stats endpoint should work
     let stats = app
