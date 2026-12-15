@@ -26,6 +26,6 @@ jobs:
               print(path.name)
               following = False
               for line in path.read_text(errors="replace").splitlines():
-                  if following or re.search(r"^\s*(FAIL|TIMEOUT|Summary|Error:|thread .* panicked at|assertion .*failed)", line):
+                  if following or re.search(r"^\s*(SKIPPED:|FAIL|TIMEOUT|Summary|Error:|thread .* panicked at|assertion .*failed)", line):
                       print("test |", re.sub(r'https?://\S+|Bearer \S+', '[redacted]', line[:300]))
                   following = "panicked at" in line
