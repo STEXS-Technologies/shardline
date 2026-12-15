@@ -20,8 +20,8 @@ and fsck machinery.
 | Work | Required result | Current disposition |
 | --- | --- | --- |
 | Integrate current main | Preserve maintenance changes and new main fixes; resolve conflicts and verify | Main a6847ad4 merged into cleanup at e6039bd8; 40 hash tests pass |
-| Contributor gate | Format, strict Clippy, dependency policy, tests, migration parity | Merge passes format and Clippy; dependency policy fails, later tasks not executed |
-| Reliability failures | Reproduce, diagnose and fix each failure; retain negative checks | Local historical replacement passed 20/20 with published 1.12.1; adjacent replacement passed 2/2 with published 1.13.0. The original hosted run remains failed evidence, and no hosted rerun has occurred. |
+| Contributor gate | Format, strict Clippy, dependency policy, tests, migration parity | Hosted contributor checks at `91d8f3fc` ran all ten tasks. Only `deny` and `deny-e2e` failed. See evidence below. |
+| Reliability failures | Reproduce, diagnose and fix each failure; retain negative checks | Local historical replacement passed 20/20 with published 1.12.1; adjacent replacement passed 2/2 with published 1.13.0. Hosted PostgreSQL run 49439888102 passed the complete distributed gate with separate predecessors. |
 | Historical vs adjacent compatibility | Explicit predecessor per contract; preserve 1.12.1 feature-transition assertions and qualify 1.13.0 separately | Workflow matrix separates the two. Historical selector passed 20/20; adjacent local and PostgreSQL cutover selectors passed 2/2. Direct 1.13.0 restart after current-only writes is rejected and is not a supported rollback path. |
 | Range source coherence | Same provider generation for suffix, footer and each selected member | S3 snapshot foundation committed at `bef21d23`; pins strong ETag/version and length, validates exact range response/body. Snapshot generation and malformed ETag tests pass; provider-specific 412/unsupported-adapter matrix remains incomplete. |
 | Selective serialized-Xorb transfer | Opt-in; original packed bytes, exact capability scope, bounded admission, first-member verification before headers | Implemented behind `SHARDLINE_SELECTIVE_SERIALIZED_XORB_RANGES` / `server.selective_serialized_xorb_ranges`, false by default. S3 authenticated-footer v1 only; selected bytes are verified before response creation; unsupported/broad layouts retain strict whole-object path. |
@@ -58,6 +58,27 @@ receipt predecessors cannot be converted into success. Multi-ref publication
 must remain atomic on replay. OFF/SHADOW/ENFORCED transitions require an explicit
 coverage report and supported predecessor/cutover procedure.
 
+## Hosted cleanup checkpoints (2026-12-15)
+
+- [Contributor CI](https://github.com/STEXS-Technologies/shardline/actions/runs/49431849375)
+  at `91d8f3fc` passed 8,059 selected workspace library tests (45 skipped).
+  The contributor runner reported only the two dependency checks as failures.
+  The separate PostgreSQL jobs exposed a retirement timeout and a shared
+  1.12.1 executable being used for both release groups.
+- [PostgreSQL contracts](https://github.com/STEXS-Technologies/shardline/actions/runs/49439888102)
+  at `f69a676e` passed all three jobs. The distributed runner verified both
+  release downloads. It ran 51 deployment drills against the historical
+  selection and two against the adjacent selection, plus eight multi-node
+  tests. The complementary nextest filters account for the two and 51
+  excluded cases respectively. No deployment drill was omitted.
+  The configured job passed 828 index, two provider-event, 3,171 server,
+  six separately selected server and one migration test. The retirement
+  test passed without changing its timeout. The owned-process job passed
+  its termination and recovery checks.
+
+These checkpoints use different commits. They do not establish a single
+qualified release build or an isolated restore.
+
 ## Evidence discipline
 
 Freeze a source SHA for each integrated run. Preserve commands, binary hashes,
@@ -71,7 +92,7 @@ The earlier cleanup E2E run 44076507189 at 81c149a4 completed successfully. It
 does not qualify later cleanup commits, the merge, or the unimplemented features.
 Main reliability run 45003241777 at a6847ad4 failed: mixed-version job reports
 11 passed/9 failed/30 skipped; deployment job reports 40 passed/1 failed/9 skipped.
-Its replacement evidence is local and targeted, not a hosted rerun. The historical
+The following local results predate the hosted PostgreSQL checkpoint above. The historical
 selector used the published 1.12.1 executable (SHA-256
 `e54b2006e0b763f20cea54fafd3d3950d5d72b9029ceb29afc9ae13c7df6f7e0`) and passed
 20/20 selected tests. The adjacent selector used the published 1.13.0 executable
@@ -103,21 +124,14 @@ continues to run its existing mixed-version rollout contract separately.
 
 ## Dependency policy blockers
 
-The root and E2E locks now use patched `parquet` 60.2.0 and `url` 2.5.9. The
-remaining `cargo deny` failures are unmaintained [`chrono`
-(RUSTSEC-2026-0543)](https://rustsec.org/advisories/RUSTSEC-2026-0543) and
-[`humantime` (RUSTSEC-2026-0542)](https://rustsec.org/advisories/RUSTSEC-2026-0542);
-neither advisory has a safe version fix. The [chrono maintainers recommend
-Jiff or time](https://github.com/chronotope/chrono/issues/1768).
+At `91d8f3fc`, both graphs still select `curve25519-dalek` 4.1.3 through
+`ed25519-dalek` 2.2.0 ([RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620)).
+The independent 5.x upgrade does not remove that dependency. The root check
+also rejects unmaintained [`chrono` (RUSTSEC-2026-0543)](https://rustsec.org/advisories/RUSTSEC-2026-0543).
+The [chrono maintainers recommend Jiff or time](https://github.com/chronotope/chrono/issues/1768).
 `chrono` is used directly by Shardline and remains a non-optional dependency of
 Arrow/Parquet, `object_store`, Xet runtime and Statechronicle. Migrating
 Shardline's timestamps is useful follow-up work, but cannot clear the advisory
 without compatible upstream replacements or removal of those libraries.
 
-`humantime` reaches the graph through `object_store` and Xet runtime. Upstream
-[`object_store` PR #908](https://github.com/apache/arrow-rs-object-store/pull/908)
-proposes a Jiff replacement but remains unreleased. Xet's current [runtime
-manifest](https://github.com/huggingface/xet-core/blob/main/xet_runtime/Cargo.toml)
-also declares `humantime`; track both upstream paths and recheck the dependency
-graph after releases. Keep the dependency policy unchanged and report these
-blockers until maintained replacements remove them from both locks.
+Recheck both graphs after updating consumers. Keep the existing policy intact.
