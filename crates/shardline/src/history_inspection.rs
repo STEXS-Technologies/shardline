@@ -26,14 +26,39 @@ pub(crate) async fn run_archive(
     }
 }
 
+// The PostgreSQL setup deadline can expire before SQLx reports PoolTimedOut.
+// Keep this classification local to pool-backed history setup. A local or
+// object-store timeout must not suggest checking PostgreSQL.
+#[derive(Debug, thiserror::Error)]
+#[error("PostgreSQL history inspection timed out")]
+struct PostgresInspectionTimeout(#[source] shardline_server::ServerError);
+
+fn setup_error(
+    error: shardline_server::ServerError,
+    has_pool: bool,
+) -> Box<dyn std::error::Error + Send + Sync> {
+    if has_pool
+        && matches!(&error, shardline_server::ServerError::Io(io)
+        if io.kind() == std::io::ErrorKind::TimedOut
+            && io.get_ref().is_some_and(|cause| cause.is::<tokio::time::error::Elapsed>()))
+    {
+        Box::new(PostgresInspectionTimeout(error))
+    } else {
+        Box::new(error)
+    }
+}
+
 pub(crate) fn failure_guidance(error: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
     let mut current = Some(error);
     while let Some(cause) = current {
         let database_error = cause
             .downcast_ref::<sqlx::Error>()
             .or_else(|| cause.downcast_ref::<Box<sqlx::Error>>().map(Box::as_ref));
-        if let Some(sqlx::Error::PoolTimedOut | sqlx::Error::Io(_) | sqlx::Error::Tls(_)) =
-            database_error
+        if cause.is::<PostgresInspectionTimeout>()
+            || matches!(
+                database_error,
+                Some(sqlx::Error::PoolTimedOut | sqlx::Error::Io(_) | sqlx::Error::Tls(_))
+            )
         {
             return Some(
                 "Check PostgreSQL availability, network access and the database configuration used by this deployment, then retry inspection. Do not rerun maintenance just to recover its history; this inspection did not start maintenance work.",
@@ -124,7 +149,9 @@ async fn inspect_config(
                 .connect_lazy(url)
         })
         .transpose()?;
-    let (store, scope) = TaskEvidenceStore::for_inspection(&config, pool.as_ref()).await?;
+    let (store, scope) = TaskEvidenceStore::for_inspection(&config, pool.as_ref())
+        .await
+        .map_err(|error| setup_error(error, pool.is_some()))?;
     let result = tokio::task::spawn_blocking(move || {
         store.inspection_page(deployment, scope, after.as_deref(), limit)
     })
@@ -133,4 +160,39 @@ async fn inspect_config(
         pool.close().await;
     }
     Ok(result??)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{failure_guidance, setup_error};
+
+    #[tokio::test]
+    async fn history_setup_deadlines_preserve_database_guidance_only_for_postgres() {
+        let expected = failure_guidance(&sqlx::Error::PoolTimedOut);
+        assert!(expected.is_some());
+        for has_pool in [false, true] {
+            let elapsed = match tokio::time::timeout(
+                std::time::Duration::ZERO,
+                std::future::pending::<std::convert::Infallible>(),
+            )
+            .await
+            {
+                Err(elapsed) => elapsed,
+                Ok(never) => match never {},
+            };
+            let error = setup_error(
+                std::io::Error::new(std::io::ErrorKind::TimedOut, elapsed).into(),
+                has_pool,
+            );
+            assert_eq!(
+                failure_guidance(error.as_ref()),
+                if has_pool { expected } else { None }
+            );
+        }
+        let unrelated = setup_error(
+            std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
+            true,
+        );
+        assert_eq!(failure_guidance(unrelated.as_ref()), None);
+    }
 }
