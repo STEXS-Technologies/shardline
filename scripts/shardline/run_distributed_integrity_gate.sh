@@ -57,7 +57,7 @@ run_deployment() {
     if ! SHARDLINE_N_MINUS_ONE_BINARY="$binary" cargo nextest run "${deployment_args[@]}" \
         --run-ignored all --test-threads 1 --no-fail-fast --success-output immediate \
         --failure-output immediate -E "$filter" > "$log" 2>&1; then
-        rg '^\s*(FAIL|TIMEOUT|Summary)' "$log" >&2 || true
+        rg '^\s*(FAIL|TIMEOUT|Summary|SKIPPED:)' "$log" >&2 || true
         return 1
     fi
     if rg -ni 'SKIP:|SKIPPED:|skipping:|panicked at' "$log"; then
@@ -65,14 +65,15 @@ run_deployment() {
         return 1
     fi
     # The only nextest skips allowed are the complementary release group.
-    rg "Starting $expected tests? across 1 binary" "$log"
-    rg "Summary.* $expected tests? run: $expected passed, $excluded skipped" "$log"
+    rg "Starting $expected tests? across 1 binary" "$log" || return 1
+    rg "Summary.* $expected tests? run: $expected passed( [(][0-9]+ slow[)])?, $excluded skipped" "$log"
 }
 
+deployment_failed=0
 run_deployment "$SHARDLINE_N_MINUS_ONE_BINARY" 'not test(adjacent_release)' \
-    "$historical" "$adjacent" "$output/deployment.log"
+    "$historical" "$adjacent" "$output/deployment.log" || deployment_failed=1
 run_deployment "$adjacent_binary" 'test(adjacent_release)' \
-    "$adjacent" "$historical" "$output/deployment-adjacent.log"
+    "$adjacent" "$historical" "$output/deployment-adjacent.log" || deployment_failed=1
 
 cargo nextest run --locked -p shardline-server --all-features --test multinode_chaos \
     --run-ignored all --test-threads 1 --no-fail-fast --success-output immediate --failure-output immediate \
@@ -87,4 +88,8 @@ expected_multinode_tests=$(cargo nextest list --locked -p shardline-server --all
 rg "Starting ${expected_multinode_tests} tests across 1 binary" "$output/multinode.log"
 rg "Summary.*${expected_multinode_tests} tests run: ${expected_multinode_tests} passed, 0 skipped" \
     "$output/multinode.log"
+if (( deployment_failed )); then
+    echo 'FAIL: one or more deployment release groups failed' >&2
+    exit 1
+fi
 echo 'PASS: deployment faults, mixed-version rollback and multi-node role integrity'
