@@ -235,6 +235,21 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
     .await
     .unwrap();
     assert_eq!(verified.state, *checkpoint.state());
+    // Losing an earlier tree must fail verification even with intact receipts.
+    let (_, first_key, _) = first_manifest.storage_identity().unwrap();
+    shardline_storage::AsyncObjectStore::delete_if_present(&reader, &first_key)
+        .await
+        .unwrap();
+    assert!(matches!(
+        shardline_index::verify_hub_ref_checkpoint_archive(
+            &reader,
+            checkpoint.read_pin(),
+            &verifying_key,
+            2
+        )
+        .await,
+        Err(shardline_index::HubRecoveryError::MissingObject)
+    ));
     drop(stack);
 }
 

@@ -236,6 +236,12 @@ Choose the verification scope explicitly.
   and trailing entries. Both history readers verify object bytes, the genesis
   commitment and each signed parent link through the pinned terminal digest.
 
+Both history readers also fetch every referenced Hub tree manifest, enforce
+the manifest size limit, and verify canonical storage identity, deployment,
+repository and revision against the signed reference. An absent or invalid
+referenced tree fails verification. Batches with no references provide no
+evidence of tree availability.
+
 A verified chain attests to the recorded ref batches. It cannot establish
 that every writer was covered, recover missing file payloads or establish
 that the supplied pin is current. Neither history reader modifies SQL.

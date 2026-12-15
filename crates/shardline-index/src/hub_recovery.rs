@@ -796,6 +796,23 @@ async fn read_verified_hub_archive_bytes<S: AsyncObjectStore>(
     expected_checksum: &str,
     expected_length: Option<u64>,
 ) -> Result<Vec<u8>, HubRecoveryError> {
+    read_bounded_archive_object(
+        store,
+        key,
+        expected_checksum,
+        expected_length,
+        MAX_HUB_REF_ARCHIVE_RECORD_BYTES,
+    )
+    .await
+}
+
+async fn read_bounded_archive_object<S: AsyncObjectStore>(
+    store: &S,
+    key: &ObjectKey,
+    expected_checksum: &str,
+    expected_length: Option<u64>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, HubRecoveryError> {
     let metadata = store
         .metadata(key)
         .await
@@ -805,7 +822,7 @@ async fn read_verified_hub_archive_bytes<S: AsyncObjectStore>(
     if expected_length.is_some_and(|expected| expected != byte_length) || byte_length == 0 {
         return Err(HubRecoveryError::IntegrityMismatch);
     }
-    if byte_length > MAX_HUB_REF_ARCHIVE_RECORD_BYTES as u64 {
+    if byte_length > max_bytes as u64 {
         return Err(HubRecoveryError::RecordTooLarge);
     }
     let last_byte = byte_length
@@ -915,8 +932,9 @@ pub async fn read_hub_ref_state_checkpoint<S: AsyncObjectStore>(
 /// one and including the checkpoint's terminal receipt. The inventory is a
 /// locator, not a trust root. Each object is read independently and only the
 /// previous verified commitment is retained. No SQL database is required.
-/// This verifies receipt continuity, not payload availability, completeness
-/// of writer coverage, or freshness beyond the externally supplied pin.
+/// Each signed tree reference must resolve to its canonical, scoped manifest.
+/// Payload availability, writer coverage and freshness beyond the pin remain
+/// outside this check.
 ///
 /// # Errors
 /// Returns an error for missing, reordered, extra or malformed entries, invalid
@@ -939,7 +957,7 @@ pub async fn verify_hub_ref_checkpoint_history<'digest, S: AsyncObjectStore>(
 ///
 /// # Errors
 /// Rejects excessive sequence counts, duplicate candidates, gaps, malformed
-/// receipt names and any failure of the signature or chain checks.
+/// receipt names, invalid referenced trees and any signature or chain failure.
 pub async fn verify_hub_ref_checkpoint_archive<S: AsyncObjectStore>(
     store: &S,
     pin: &HubRefStateCheckpointReadPin,
@@ -1012,6 +1030,36 @@ where
     .await
 }
 
+async fn verify_tree_reference<S: AsyncObjectStore>(
+    store: &S,
+    reference: &HubRefBatchManifestReferenceV1,
+) -> Result<(), HubRecoveryError> {
+    let key = ObjectKey::parse(&reference.object_key)
+        .map_err(|_invalid_manifest| HubRecoveryError::IntegrityMismatch)?;
+    let bytes = read_bounded_archive_object(
+        store,
+        &key,
+        &reference.digest_blake3,
+        None,
+        crate::version_manifest::VERSION_MANIFEST_MAX_BYTES,
+    )
+    .await?;
+    let tree = crate::HubTreeVersionManifestV1::decode(&bytes)
+        .map_err(|_invalid_manifest| HubRecoveryError::IntegrityMismatch)?;
+    let (digest, canonical_key, _) = tree
+        .storage_identity()
+        .map_err(|_invalid_manifest| HubRecoveryError::IntegrityMismatch)?;
+    if tree.deployment_id != reference.deployment_id
+        || tree.revision.repo_id != reference.repository_id
+        || tree.revision.sha != reference.revision_sha
+        || canonical_key != key
+        || digest != reference.digest_blake3
+    {
+        return Err(HubRecoveryError::IntegrityMismatch);
+    }
+    Ok(())
+}
+
 async fn verify_receipt_inventory<'digest, S: AsyncObjectStore>(
     store: &S,
     checkpoint: HubRefStateCheckpointRecordV1,
@@ -1057,6 +1105,15 @@ async fn verify_receipt_inventory<'digest, S: AsyncObjectStore>(
         };
         if sequence == state.archived_sequence {
             verify_checkpoint_terminal_receipt_refs(state, &receipt)?;
+        }
+        for reference in receipt
+            .event
+            .before
+            .manifest_refs
+            .iter()
+            .chain(&receipt.event.after.manifest_refs)
+        {
+            verify_tree_reference(store, reference).await?;
         }
         previous = Some(anchor);
     }
