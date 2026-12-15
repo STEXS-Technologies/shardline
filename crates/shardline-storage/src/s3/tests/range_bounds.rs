@@ -220,3 +220,73 @@ async fn exercise(mode: ReadMode) {
         }
     }
 }
+
+#[tokio::test]
+async fn snapshot_precondition_failure_after_footer_never_reopens_the_object() {
+    // A versioned bucket pins both identifiers. An unversioned bucket must
+    // still condition every read on the original strong ETag.
+    for versioned in [false, true] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let provider = std::thread::spawn(move || {
+            let version = if versioned {
+                "x-amz-version-id: v1\r\n"
+            } else {
+                ""
+            };
+            for (range, content_range, payload) in [
+                ("-3", "7-9/10", "xyz"),
+                ("4-6", "4-6/10", "abc"),
+                ("0-3", "", ""),
+            ] {
+                let (mut socket, request) = receive_single_request(&listener).unwrap();
+                assert!(request.contains(&format!("range: bytes={range}\r\n")));
+                if range != "-3" {
+                    assert!(request.contains("if-match: \"original\"\r\n"));
+                    assert_eq!(
+                        request.lines().next().unwrap().contains("versionid=v1"),
+                        versioned
+                    );
+                }
+                if payload.is_empty() {
+                    write!(socket, "HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                } else {
+                    write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes {content_range}\r\nETag: \"original\"\r\n{version}Last-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\nConnection: close\r\n\r\n{payload}").unwrap();
+                }
+            }
+            listener
+        });
+        let store = synchronous_runtime_fixture(format!("http://{address}"));
+        let key = ObjectKey::parse("chunks/replaced").unwrap();
+        let (suffix, snapshot) = store.read_suffix_snapshot(&key, 3).await.unwrap().unwrap();
+        assert_eq!(suffix, b"xyz");
+        assert_eq!(
+            snapshot
+                .read_range(ByteRange::new(4, 6).unwrap())
+                .await
+                .unwrap(),
+            b"abc"
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            snapshot.read_range(ByteRange::new(0, 3).unwrap()),
+        )
+        .await
+        .unwrap();
+        let listener = provider.join().unwrap();
+        assert!(
+            matches!(
+                result,
+                Err(S3ObjectStoreError::External(
+                    object_store::Error::Precondition { .. }
+                ))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}

@@ -5,9 +5,7 @@ use shardline_protocol::{RepositoryProvider, RepositoryScope, SecretString};
 use shardline_storage::S3ObjectStoreConfig;
 use shardline_test_support::{DockerLocalStack, S3FaultProxy, S3ProxyFault};
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires disposable Docker MinIO"]
-async fn authenticated_ranges_on_real_minio_preserve_full_reads_and_member_integrity() {
+async fn range_fixture() -> (DockerLocalStack, S3FaultProxy, ServerObjectStore, Vec<u8>) {
     let services = tokio::task::spawn_blocking(|| {
         DockerLocalStack::builder()
             .with_minio()
@@ -44,6 +42,13 @@ async fn authenticated_ranges_on_real_minio_preserve_full_reads_and_member_integ
             seed as u8
         })
         .collect();
+    (services, proxy, store, payload)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires disposable Docker MinIO"]
+async fn authenticated_ranges_on_real_minio_preserve_full_reads_and_member_integrity() {
+    let (_services, proxy, store, payload) = range_fixture().await;
     let terms = container(&store, &payload.chunks(64 * 1024).collect::<Vec<_>>()).await;
     let record = file(terms.clone());
     let before = proxy.get_requests();
@@ -423,4 +428,68 @@ async fn qualify_idle_reader(store: &ServerObjectStore, record: &FileRecord, exp
     assert_eq!(retained.as_ref(), &expected[..1]);
     drop(retained);
     assert_eq!(pool.available_buffer_permits(), 1);
+}
+
+/// Warm-process provider measurements, including authenticated decoding and
+/// draining the full requested body. No wall-clock thresholds in CI.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measures selective range latency and traffic on disposable Docker MinIO"]
+async fn measure_serialized_ranges_on_minio() {
+    use std::{num::NonZeroUsize, time::Instant};
+    let (_services, proxy, store, payload) = range_fixture().await;
+    let terms = container(&store, &payload.chunks(64 * 1024).collect::<Vec<_>>()).await;
+    let hash = &terms[0].hash;
+    let key = crate::xet_adapter::xorb_object_key(hash).unwrap();
+    let length = store.metadata(&key).unwrap().unwrap().length();
+    let expected = store
+        .read_range(&key, ByteRange::new(0, length - 1).unwrap())
+        .unwrap();
+    let packed = terms.last().unwrap().packed_end;
+    let store = &store;
+    let expected = &expected;
+    for size in [4096_u64, 256 * 1024] {
+        for concurrency in [1, 4] {
+            let pool = crate::admission::BoundedPool::new(NonZeroUsize::new(concurrency).unwrap());
+            let gets = proxy.get_requests();
+            let bytes = proxy.get_response_bytes();
+            let mut samples = futures_util::stream::iter(0..100_u64)
+                .map(|index| {
+                    let pool = pool.clone();
+                    async move {
+                        // Fixed offsets exercise both single-member and crossing reads.
+                        let start = index * 104729 % (packed - size + 1);
+                        let range = ByteRange::new(start, start + size - 1).unwrap();
+                        let clock = Instant::now();
+                        let (total, mut stream) =
+                            crate::download_stream::authenticated_range::serialized_stream(
+                                store, hash, range, None, pool,
+                            )
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        assert_eq!(total, length);
+                        let mut observed = Vec::with_capacity(size as usize);
+                        while let Some(chunk) = stream.try_next().await.unwrap() {
+                            observed.extend_from_slice(&chunk);
+                        }
+                        let elapsed = clock.elapsed().as_micros();
+                        assert_eq!(observed, expected[start as usize..(start + size) as usize]);
+                        elapsed
+                    }
+                })
+                .buffer_unordered(concurrency)
+                .collect::<Vec<_>>()
+                .await;
+            samples.sort_unstable();
+            let requests = proxy.get_requests() - gets;
+            let transferred = proxy.get_response_bytes() - bytes;
+            assert_eq!(samples.len(), 100);
+            assert!(requests >= 3 * samples.len());
+            assert!(transferred < expected.len() * samples.len());
+            eprintln!(
+                "serialized-range size={size} concurrency={concurrency} samples=100 source_bytes={length} backend_gets={requests} backend_bytes={transferred} p50_us={} p95_us={} p99_us={}",
+                samples[49], samples[94], samples[98]
+            );
+        }
+    }
 }
