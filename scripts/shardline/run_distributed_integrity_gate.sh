@@ -52,15 +52,20 @@ adjacent=$(grep -cF adjacent_release "$output/deployment-tests.txt")
 historical=$((total - adjacent))
 (( adjacent > 0 && historical > 0 ))
 
+# Keep private fixture and driver output out of the workflow console.
+report_failed_tests() {
+    rg '^\s*(FAIL|TIMEOUT|Summary)\s+\[' "$1" >&2 || true
+}
+
 run_deployment() {
     local binary=$1 filter=$2 expected=$3 excluded=$4 log=$5
     if ! SHARDLINE_N_MINUS_ONE_BINARY="$binary" cargo nextest run "${deployment_args[@]}" \
         --run-ignored all --test-threads 1 --no-fail-fast --success-output immediate \
         --failure-output immediate -E "$filter" > "$log" 2>&1; then
-        rg '^\s*(FAIL|TIMEOUT|Summary|SKIPPED:)' "$log" >&2 || true
+        report_failed_tests "$log"
         return 1
     fi
-    if rg -ni 'SKIP:|SKIPPED:|skipping:|panicked at' "$log"; then
+    if rg -qi 'SKIP:|SKIPPED:|skipping:|panicked at' "$log"; then
         echo 'FAIL: a deployment drill skipped or a task panicked' >&2
         return 1
     fi
@@ -75,10 +80,13 @@ run_deployment "$SHARDLINE_N_MINUS_ONE_BINARY" 'not test(adjacent_release)' \
 run_deployment "$adjacent_binary" 'test(adjacent_release)' \
     "$adjacent" "$historical" "$output/deployment-adjacent.log" || deployment_failed=1
 
-cargo nextest run --locked -p shardline-server --all-features --test multinode_chaos \
+if ! cargo nextest run --locked -p shardline-server --all-features --test multinode_chaos \
     --run-ignored all --test-threads 1 --no-fail-fast --success-output immediate --failure-output immediate \
-    > "$output/multinode.log" 2>&1
-if rg -ni 'SKIP:|SKIPPED:|skipping:|panicked at' "$output/multinode.log"; then
+    > "$output/multinode.log" 2>&1; then
+    report_failed_tests "$output/multinode.log"
+    exit 1
+fi
+if rg -qi 'SKIP:|SKIPPED:|skipping:|panicked at' "$output/multinode.log"; then
     echo 'FAIL: a multi-node drill skipped or a task panicked' >&2
     exit 1
 fi
