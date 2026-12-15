@@ -34,16 +34,23 @@ pub(crate) fn hub_ref_transaction_id(repository_id: &str, sequence: u64) -> Stri
     format!("hub-ref:{}:{sequence}", stable_id_segment(repository_id))
 }
 
-fn hub_ref_archive_key(
+fn hub_receipt_prefix(deployment_id: &str, repository_id: &str) -> String {
+    format!(
+        "recovery/v1/{}/hub/{}/",
+        stable_id_segment(deployment_id),
+        stable_id_segment(repository_id)
+    )
+}
+
+pub(crate) fn hub_ref_archive_key(
     deployment_id: &str,
     repository_id: &str,
     sequence: u64,
     checksum: &str,
 ) -> Result<ObjectKey, HubRecoveryError> {
     Ok(ObjectKey::parse(&format!(
-        "recovery/v1/{}/hub/{}/{sequence:020}-{checksum}.json",
-        stable_id_segment(deployment_id),
-        stable_id_segment(repository_id),
+        "{}{sequence:020}-{checksum}.json",
+        hub_receipt_prefix(deployment_id, repository_id),
     ))?)
 }
 
@@ -921,6 +928,96 @@ pub async fn verify_hub_ref_checkpoint_history<'digest, S: AsyncObjectStore>(
     receipt_digests: impl IntoIterator<Item = &'digest str>,
 ) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError> {
     let checkpoint = decode_hub_ref_state_checkpoint(store, pin, verifying_key).await?;
+    verify_receipt_inventory(store, checkpoint, verifying_key, receipt_digests).await
+}
+
+/// Discovers receipts for a pinned Hub checkpoint using the archive alone.
+/// The caller bounds memory by limiting the number of receipt digests retained.
+/// Later receipts and nested checkpoint objects are outside this prefix of history.
+/// For longer histories use [`verify_hub_ref_checkpoint_history`] with an
+/// externally prepared ordered inventory.
+///
+/// # Errors
+/// Rejects excessive sequence counts, duplicate candidates, gaps, malformed
+/// receipt names and any failure of the signature or chain checks.
+pub async fn verify_hub_ref_checkpoint_archive<S: AsyncObjectStore>(
+    store: &S,
+    pin: &HubRefStateCheckpointReadPin,
+    verifying_key: &VerifyingKey,
+    max_receipts: usize,
+) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError>
+where
+    S::Error: 'static,
+{
+    let checkpoint = decode_hub_ref_state_checkpoint(store, pin, verifying_key).await?;
+    let count = usize::try_from(checkpoint.state.archived_sequence)
+        .map_err(|_overflow| HubRecoveryError::RecordTooLarge)?;
+    if count > max_receipts {
+        return Err(HubRecoveryError::RecordTooLarge);
+    }
+    if count == 0 {
+        return Ok(checkpoint);
+    }
+
+    let path = hub_receipt_prefix(pin.deployment_id(), pin.repository_id());
+    let prefix = shardline_storage::ObjectPrefix::parse(&path)
+        .map_err(|_invalid| HubRecoveryError::InvalidCheckpointSource)?;
+    let mut inventory = std::collections::BTreeMap::new();
+    type VisitError = Box<dyn std::error::Error + Send + Sync>;
+    store
+        .visit_prefix(&prefix, |entry| -> Result<(), VisitError> {
+            let name = entry
+                .key()
+                .as_str()
+                .strip_prefix(&path)
+                .ok_or(HubRecoveryError::IntegrityMismatch)?;
+            if name.starts_with("checkpoints/") {
+                return Ok(());
+            }
+            let (number, digest) = name
+                .strip_suffix(".json")
+                .and_then(|stem| stem.split_once('-'))
+                .ok_or(HubRecoveryError::IntegrityMismatch)?;
+            if number.len() != 20
+                || !number.bytes().all(|byte| byte.is_ascii_digit())
+                || !valid_receipt_digest(digest)
+            {
+                return Err(HubRecoveryError::IntegrityMismatch.into());
+            }
+            let sequence = number
+                .parse::<u64>()
+                .map_err(|_invalid| HubRecoveryError::IntegrityMismatch)?;
+            if sequence == 0
+                || (sequence <= pin.archived_sequence()
+                    && inventory.insert(sequence, digest.to_owned()).is_some())
+            {
+                return Err(HubRecoveryError::IntegrityMismatch.into());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| match error.downcast::<HubRecoveryError>() {
+            Ok(recovery) => *recovery,
+            Err(storage) => HubRecoveryError::Storage(storage.to_string()),
+        })?;
+    if inventory.len() != count {
+        return Err(HubRecoveryError::SequenceGap);
+    }
+    verify_receipt_inventory(
+        store,
+        checkpoint,
+        verifying_key,
+        inventory.values().map(String::as_str),
+    )
+    .await
+}
+
+async fn verify_receipt_inventory<'digest, S: AsyncObjectStore>(
+    store: &S,
+    checkpoint: HubRefStateCheckpointRecordV1,
+    verifying_key: &VerifyingKey,
+    receipt_digests: impl IntoIterator<Item = &'digest str>,
+) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError> {
     let state = &checkpoint.state;
     let mut digests = receipt_digests.into_iter();
     let mut previous = None;

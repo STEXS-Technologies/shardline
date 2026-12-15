@@ -1698,6 +1698,49 @@ mod tests {
             put_hub_ref_state_checkpoint(&store, &archive, &repo, &signing_key, "test-key")
                 .await
                 .unwrap();
+        // A pinned earlier history must ignore later receipts and checkpoint objects.
+        crate::verify_hub_ref_checkpoint_archive(
+            &archive,
+            checkpoint.read_pin(),
+            &verifying_key,
+            1,
+        )
+        .await
+        .unwrap();
+        assert!(
+            crate::verify_hub_ref_checkpoint_archive(
+                &archive,
+                final_checkpoint.read_pin(),
+                &verifying_key,
+                2
+            )
+            .await
+            .is_err()
+        );
+        crate::verify_hub_ref_checkpoint_archive(
+            &archive,
+            final_checkpoint.read_pin(),
+            &verifying_key,
+            3,
+        )
+        .await
+        .unwrap();
+        let duplicate =
+            crate::hub_recovery::hub_ref_archive_key(&deployment, &repo, 2, &"a".repeat(64))
+                .unwrap();
+        let duplicate_path = archive.path_for_key(&duplicate);
+        std::fs::write(&duplicate_path, b"ambiguous").unwrap();
+        assert!(
+            crate::verify_hub_ref_checkpoint_archive(
+                &archive,
+                final_checkpoint.read_pin(),
+                &verifying_key,
+                3
+            )
+            .await
+            .is_err()
+        );
+        std::fs::remove_file(duplicate_path).unwrap();
         let digests = [
             object.checksum_blake3(),
             chained_object.checksum_blake3(),

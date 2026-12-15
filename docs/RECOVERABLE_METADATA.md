@@ -218,6 +218,28 @@ checkpoint. There is no resumable backfill, complete archive inventory/status
 API, restore reader, or destructive restore qualification. These constraints
 prevent this slice from qualifying R1/R2/R3.
 
+## Checking a pinned repository with SQL offline
+
+The `shardline-index` reader accepts an independently retained
+`HubRefStateCheckpointReadPin`, the trusted verifying key and an archive client.
+Choose the verification scope explicitly.
+
+- `read_hub_ref_state_checkpoint` checks the checkpoint and terminal receipt.
+  Damage to an older receipt can go undetected on this path.
+- `verify_hub_ref_checkpoint_archive` lists the repository receipt prefix,
+  retaining at most the caller's `max_receipts` digests. Use a streaming
+  listing adapter for large prefixes. Adapters using the default visitor may
+  buffer the listing. Duplicate candidates and missing sequences through the
+  pinned watermark fail verification. Later receipts do not advance the pin.
+- `verify_hub_ref_checkpoint_history` accepts an ordered digest iterator when
+  the inventory is maintained separately. It rejects incomplete, reordered
+  and trailing entries. Both history readers verify object bytes, the genesis
+  commitment and each signed parent link through the pinned terminal digest.
+
+A verified chain attests to the recorded ref batches. It cannot establish
+that every writer was covered, recover missing file payloads or establish
+that the supplied pin is current. Neither history reader modifies SQL.
+
 ## Failure cases that must remain fail closed
 
 - Crash before SQL commit: no outbox means no receipt; a prepared manifest is

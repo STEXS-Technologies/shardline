@@ -223,14 +223,14 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
     pool.close().await;
     stack.stop_postgres().unwrap();
 
-    // A fresh archive client needs only the pin, inventory and public key.
+    // A fresh archive client needs only the pin and public key.
     // Keep PostgreSQL offline throughout the verification.
     let reader = shardline_storage::S3ObjectStore::new(archive).unwrap();
-    let verified = shardline_index::verify_hub_ref_checkpoint_history(
+    let verified = shardline_index::verify_hub_ref_checkpoint_archive(
         &reader,
         checkpoint.read_pin(),
         &verifying_key,
-        [first_event.digest.as_str(), second_event.digest.as_str()],
+        2,
     )
     .await
     .unwrap();
