@@ -3,6 +3,9 @@ name: PostgreSQL contracts
 on:
   workflow_call:
   workflow_dispatch:
+  push:
+    branches: [refactor/maintenance-cleanup]
+    paths: [scripts/shardline/run_distributed_integrity_gate.sh]
 
 permissions:
   contents: read
