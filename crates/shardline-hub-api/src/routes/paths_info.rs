@@ -156,15 +156,11 @@ async fn parse_paths_info_request(
                 match key.as_ref() {
                     "paths" => paths.push(value.into_owned()),
                     "expand" => {
-                        expand = match value.as_ref() {
-                            "true" | "1" => true,
-                            "false" | "0" | "" => false,
-                            _ => {
-                                return Err(HubApiError::BadRequest(
-                                    "paths-info expand must be true or false".to_owned(),
-                                ));
-                            }
-                        };
+                        expand = super::tree_http::parse_flag(&value).ok_or_else(|| {
+                            HubApiError::BadRequest(
+                                "paths-info expand must be true or false".to_owned(),
+                            )
+                        })?;
                     }
                     _ => {}
                 }
@@ -204,6 +200,15 @@ mod tests {
             request.paths,
             RequestedPaths::Many(paths) if paths == ["one.txt", "two.txt"]
         ));
+
+        // `huggingface_hub` before 1.0 sends Python's boolean spelling.
+        for (value, expected) in [("True", true), ("False", false)] {
+            let body = Body::from(format!("paths=one.txt&expand={value}"));
+            let request = parse_paths_info_request(&headers, body).await.unwrap();
+            assert_eq!(request.expand, expected);
+        }
+        let invalid = Body::from("paths=one.txt&expand=maybe");
+        assert!(parse_paths_info_request(&headers, invalid).await.is_err());
 
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         let request = parse_paths_info_request(

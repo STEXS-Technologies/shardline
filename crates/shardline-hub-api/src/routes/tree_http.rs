@@ -28,10 +28,27 @@ struct ExpandedTreeEntry {
 pub(crate) struct TreeHttpQuery {
     limit: Option<usize>,
     cursor: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_flag")]
     recursive: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_flag")]
     expand: bool,
+}
+
+/// Parses a boolean query or form field from any supported Hub client.
+///
+/// `huggingface_hub` before 1.0 sends Python's `True` and `False`; later
+/// releases send lowercase values.
+pub(super) fn parse_flag(value: &str) -> Option<bool> {
+    match value {
+        "true" | "True" | "1" => Some(true),
+        "false" | "False" | "0" | "" => Some(false),
+        _ => None,
+    }
+}
+
+fn deserialize_flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    parse_flag(&value).ok_or_else(|| serde::de::Error::custom("expected `true` or `false`"))
 }
 
 impl TreeHttpQuery {
@@ -176,4 +193,23 @@ async fn tree_response(
         })
         .collect();
     Ok((headers, Json(entries)).into_response())
+}
+
+#[cfg(test)]
+mod flag_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn tree_query_accepts_every_client_boolean_spelling() {
+        let parse = |query: &str| {
+            let uri = format!("/tree?{query}").parse().unwrap();
+            Query::<TreeHttpQuery>::try_from_uri(&uri)
+                .map(|Query(query)| (query.recursive, query.expand))
+        };
+        assert_eq!(parse("recursive=True&expand=False").unwrap(), (true, false));
+        assert_eq!(parse("recursive=false&expand=true").unwrap(), (false, true));
+        assert_eq!(parse("").unwrap(), (false, false));
+        assert!(parse("recursive=maybe").is_err());
+    }
 }
