@@ -4761,3 +4761,64 @@ async fn handler_webhook_list_with_hooks() {
 // ------------------------------------------------------------------
 // webhook_delete
 // ------------------------------------------------------------------
+
+// ------------------------------------------------------------------
+// Requests the stock Hugging Face client makes
+// ------------------------------------------------------------------
+
+async fn client_request(
+    app: &axum::Router,
+    uri: &str,
+    content_type: &str,
+    body: &'static str,
+) -> (StatusCode, serde_json::Value) {
+    use tower::ServiceExt;
+    let request = axum::http::Request::post(uri)
+        .header("content-type", content_type)
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// `create_pr=True` must never fall through to a commit on the base branch.
+#[tokio::test]
+async fn pull_request_commits_are_refused_without_changing_the_branch() {
+    let (_root, state) = make_test_state();
+    let repo = "org/pull-request";
+    state
+        .store
+        .create_repo(HubRepoType::Model, repo, false)
+        .unwrap();
+    let app = crate::routes::router::router(false).with_state(state.clone());
+    let head = || state.store.resolve_revision(repo, "main").unwrap();
+    let before = head();
+    let commit = concat!(
+        r#"{"key":"header","value":{"summary":"change","description":""}}"#,
+        "\n",
+        r#"{"key":"file","value":{"path":"a.txt","content":"eA==","encoding":"base64"}}"#,
+    );
+    let preupload = r#"{"files":[{"path":"a.txt","sample":"eA==","size":1}]}"#;
+    let commit_uri = "/api/models/org/pull-request/commit/main";
+    let preupload_uri = "/api/models/org/pull-request/preupload/main";
+    for flag in ["1", "true", "True"] {
+        for (uri, content_type, body) in [
+            (preupload_uri, "application/json", preupload),
+            (commit_uri, "application/x-ndjson", commit),
+        ] {
+            let uri = format!("{uri}?create_pr={flag}");
+            let (status, _) = client_request(&app, &uri, content_type, body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(head(), before, "{uri}");
+        }
+    }
+    for uri in [commit_uri.to_owned(), format!("{commit_uri}?create_pr=0")] {
+        let (status, _) = client_request(&app, &uri, "application/x-ndjson", commit).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+    }
+    assert_ne!(head(), before);
+}

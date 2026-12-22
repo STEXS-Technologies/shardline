@@ -19,6 +19,26 @@ mod stream;
 /// Larger Hub files use the existing LFS object flow.
 const MAX_INLINE_HUB_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Refuses `create_pr`, which clients send with both preupload and commit.
+///
+/// Shardline has no pull requests. Ignoring the flag would publish a change
+/// proposed for review directly to the branch, so stop before any upload.
+pub(super) async fn refuse_pull_request(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<axum::response::Response, HubApiError> {
+    let query = request.uri().query().unwrap_or_default();
+    let requested = url::form_urlencoded::parse(query.as_bytes()).any(|(key, value)| {
+        key == "create_pr" && super::tree_http::parse_flag(&value) != Some(false)
+    });
+    if requested {
+        return Err(HubApiError::BadRequest(
+            "pull requests are not supported; commit to a branch instead".to_owned(),
+        ));
+    }
+    Ok(next.run(request).await)
+}
+
 // ---- Preupload (requires Write) ----
 
 pub(crate) async fn preupload(

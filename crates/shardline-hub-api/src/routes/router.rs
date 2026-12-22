@@ -1,5 +1,6 @@
 use axum::{
     Router,
+    middleware::from_fn,
     routing::{delete, get, post, put},
 };
 
@@ -80,9 +81,12 @@ pub fn router_with_dataset_query(
         .route("/api/{type}/{ns}/{repo}/refs", get(super::repo_refs))
         .route(
             "/api/{type}/{ns}/{repo}/preupload/{rev}",
-            post(super::preupload),
+            post(super::preupload).layer(from_fn(super::commits::refuse_pull_request)),
         )
-        .route("/api/{type}/{ns}/{repo}/commit/{rev}", post(super::commit))
+        .route(
+            "/api/{type}/{ns}/{repo}/commit/{rev}",
+            post(super::commit).layer(from_fn(super::commits::refuse_pull_request)),
+        )
         .route(
             "/api/{type}/{ns}/{repo}/commits/{rev}",
             get(super::repo_commits),

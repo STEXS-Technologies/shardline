@@ -111,6 +111,10 @@ a revision readable. SQLite and PostgreSQL then publish the exact prepared
 timestamp, parent and message in the existing atomic ref/evidence transaction;
 publication checks that the branch still has the expected parent.
 
+Shardline has no pull requests. A commit with the SDK's `create_pr=True` returns
+HTTP 400 before any upload and leaves the branch unchanged; commit to a separate
+branch instead.
+
 Use the SDK's `parent_commit` for a conditional update: an intervening writer
 returns HTTP 409. An immutable revision in the commit URL is conditional too.
 For a named branch without `parent_commit`, Shardline retries publication against
