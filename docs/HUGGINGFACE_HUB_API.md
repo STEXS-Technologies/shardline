@@ -647,6 +647,11 @@ blocking work. Archived Git objects are deduplicated and
 excluded from ordinary chunk GC, like Hub inline objects. Deleting a repository
 removes its metadata and refs; archived bytes remain retained.
 
+Pushes from shallow clones are accepted when the server already has the commits
+where the clone stops, as it does for a shallow clone of the same repository.
+Otherwise the affected refs are rejected with `shallow update not allowed`,
+because their history would be incomplete.
+
 New Git pushes accept regular files and directories. Symlinks, submodules and
 other unsupported modes are rejected because Hub file metadata cannot represent
 them faithfully. Existing archived Git objects retain their original modes on

@@ -10,7 +10,7 @@ use shardline_index::{HubRecoveryMode, HubRecoveryOutboxStore, LocalIndexStore};
 use shardline_server_core::ServerObjectStore;
 use tower::ServiceExt;
 
-async fn push(state: &HubState, body: Vec<u8>) -> String {
+pub(super) async fn push(state: &HubState, body: Vec<u8>) -> String {
     let response = crate::hub_routes(state.clone(), true)
         .oneshot(
             Request::builder()

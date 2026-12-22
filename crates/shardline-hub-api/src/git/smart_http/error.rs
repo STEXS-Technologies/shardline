@@ -30,6 +30,8 @@ pub enum SmartHttpError {
     LfsContentNotFoundInPack(String),
     #[error("{0}")]
     NonFastForward(String),
+    #[error("shallow update not allowed")]
+    ShallowUpdate,
     #[error("failed to create revision: {0}")]
     CreateRevision(String),
     #[error("failed to delete ref: {0}")]

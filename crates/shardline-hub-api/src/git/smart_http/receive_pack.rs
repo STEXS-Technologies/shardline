@@ -32,6 +32,7 @@ use shardline_storage::{ObjectBody, ObjectIntegrity, ObjectStore};
 mod atomic_tests;
 mod commands;
 mod push_options;
+mod shallow;
 pub(super) use commands::parse as parse_receive_pack_request;
 
 /// Immutable lookups shared by every reference prepared from one push.
@@ -116,7 +117,8 @@ pub async fn receive_pack(
     let (body, admission) =
         super::admission::read_request(body, MAX_RECEIVE_PACK_REQUEST_BYTES, "receive-pack")
             .await?;
-    let (updates, request_tail) = parse_receive_pack_request(&body)?;
+    let (boundaries, commands) = shallow::split_boundaries(&body)?;
+    let (updates, request_tail) = parse_receive_pack_request(commands)?;
     // Authorize the entire batch before parsing or persisting any objects.
     for (_, _, reference) in &updates {
         crate::revision_access::authorize_write(
@@ -157,7 +159,7 @@ pub async fn receive_pack(
     // Only read-only projection and pack processing run outside this future.
     // Mutations below remain synchronous so cancellation cannot release the
     // server's maintenance barrier while a detached storage write continues.
-    let (identities, objects, _admission) = tokio::task::spawn_blocking(move || {
+    let (identities, objects, incomplete, _admission) = tokio::task::spawn_blocking(move || {
         let bases: HashMap<_, _> = projection
             .objects
             .iter()
@@ -187,7 +189,16 @@ pub async fn receive_pack(
             }
             objects
         });
-        (projection.identities, parsed, projection.admission)
+        let incomplete = parsed.as_ref().map_or_else(
+            |_error| std::collections::HashSet::new(),
+            |objects| shallow::incomplete_commits(boundaries, &base_ids, objects),
+        );
+        (
+            projection.identities,
+            parsed,
+            incomplete,
+            projection.admission,
+        )
     })
     .await
     .map_err(|e| HubApiError::BadRequest(format!("pack worker failed: {e}")))?;
@@ -229,7 +240,9 @@ pub async fn receive_pack(
             .flatten()
             .filter(|current| identities.get(current) == Some(old_sha))
             .unwrap_or_else(|| old_sha.clone());
-        let result = if negotiated.atomic {
+        let result = if incomplete.contains(new_sha) {
+            Err(SmartHttpError::ShallowUpdate)
+        } else if negotiated.atomic {
             let prepared = if new_sha == "0000000000000000000000000000000000000000" {
                 if resolved_old == "0000000000000000000000000000000000000000" {
                     Err(SmartHttpError::CannotDeleteNonExistentRef)
