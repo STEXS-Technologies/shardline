@@ -62,20 +62,23 @@ with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as c
         downloaded = hf_hub_download(repo, name, endpoint=endpoint, token=token, cache_dir=cache, force_download=True)
         assert hashlib.sha256(pathlib.Path(downloaded).read_bytes()).digest() == digest
 # Rejected LFS negotiation is terminal: no regular-body fallback or Hub commit.
+from huggingface_hub import constants
 from huggingface_hub.utils import HfHubHTTPError
-import io
 head = api.repo_info(repo).sha
 before = {name: counter(name) for name in ["shardline_xorbs_total", "shardline_shards_total", "shardline_hub_api_file_uploads_total"]}
 payload = bytes(range(256)) * (36 * 1024 + 1)
 failing = HfApi(endpoint=os.environ["HF_FAILING_ENDPOINT"], token=token)
+# Every input type can go directly through Xet, which this proxy does not
+# reject. Disable it for this one upload to negotiate basic LFS.
+constants.HF_HUB_DISABLE_XET = True
 try:
-    # Buffered streams use the stock client's documented basic-LFS path;
-    # current Hub versions send ordinary byte/file inputs directly through Xet.
-    failing.upload_file(path_or_fileobj=io.BytesIO(payload), path_in_repo="negotiation-retry.bin", repo_id=repo)
+    failing.upload_file(path_or_fileobj=payload, path_in_repo="negotiation-retry.bin", repo_id=repo)
 except HfHubHTTPError as error:
     assert error.response.status_code == 403, error.response.status_code
 else:
     raise AssertionError("rejected LFS negotiation unexpectedly succeeded")
+finally:
+    constants.HF_HUB_DISABLE_XET = False
 assert api.repo_info(repo).sha == head
 assert "negotiation-retry.bin" not in api.list_repo_files(repo)
 assert all(counter(name) == value for name, value in before.items()), "rejected negotiation persisted data"
