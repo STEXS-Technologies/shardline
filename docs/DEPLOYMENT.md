@@ -355,6 +355,8 @@ mode = "shadow"
 deployment_id = "prod-eu1"
 key_id = "hub-ref-archive-2026-01"
 signing_key_path = "/run/secrets/hub-ref-archive-seed"
+# Public keys of other signers whose records this replica must accept.
+# trusted_keys = { "hub-ref-archive-2025-01" = "<64 hex characters>" }
 
 [recovery.hub.archive]
 adapter = "s3"
@@ -420,6 +422,25 @@ shardline serve --env-file .env.production --config shardline.toml
 Environment variables already set in the shell take precedence over values in
 `shardline.toml`. The `.env` file is loaded before the TOML file is parsed, so `${VAR}`
 references resolve correctly.
+
+#### Rotate the Hub recovery signing key
+
+Each new receipt extends a signed predecessor, so a replica must trust every
+key that signed records still in the archive. A replica that lacks one logs a
+verification failure and leaves the affected events pending. Never reuse a key
+ID for different key material.
+
+1. Record the current `key_id` and its `public_key` from the startup log entry
+   `Hub recovery archive signer is active`.
+2. Generate a new seed. Add its key ID and hex-encoded public key to
+   `trusted_keys` on every replica and restart them with the old signer.
+3. Switch every replica to the new `key_id` and `signing_key_path`, and replace
+   the entry in `trusted_keys` with the old key ID and public key.
+4. Keep old public keys in `trusted_keys`, and with the independently retained
+   checkpoint pins, until no record signed by them remains in the archive.
+
+`SHARDLINE_HUB_RECOVERY_TRUSTED_KEYS` accepts the same data as comma-separated
+`key_id=public_key` entries. The old private seed is not needed after step 3.
 
 ### Environment variables
 

@@ -1402,8 +1402,10 @@ mod tests {
             put_hub_ref_state_checkpoint, read_hub_ref_archive_record,
             read_hub_ref_archive_record_with_previous, read_hub_ref_state_checkpoint,
         };
-        use ed25519_dalek::{SigningKey, VerifyingKey};
-        use shardline_reliability::{HubRefBatchArchiveAnchor, HubRefBatchArchiveCheckpointPin};
+        use ed25519_dalek::SigningKey;
+        use shardline_reliability::{
+            HubArchiveSigner, HubRefBatchArchiveAnchor, HubRefBatchArchiveCheckpointPin,
+        };
         use shardline_storage::LocalObjectStore;
         use std::num::NonZeroUsize;
 
@@ -1485,10 +1487,10 @@ mod tests {
         assert_eq!(unarchived_source.archived_sequence, 0);
         assert_eq!(unarchived_source.last_archived_receipt_digest, None);
         assert_eq!(unarchived_source.refs[0].head_sha.as_deref(), Some("next"));
-        let signing_key = SigningKey::from_bytes(&[23; 32]);
+        let signer = HubArchiveSigner::new(SigningKey::from_bytes(&[23; 32]), "test-key").unwrap();
         let failing_mark = FailArchiveMarkOnce(&store);
         assert!(
-            archive_next_hub_ref_event(&failing_mark, &archive, &repo, &signing_key, "test-key",)
+            archive_next_hub_ref_event(&failing_mark, &archive, &repo, &signer)
                 .await
                 .is_err()
         );
@@ -1500,17 +1502,17 @@ mod tests {
                 .is_some()
         );
         assert!(
-            put_hub_ref_state_checkpoint(&store, &archive, &repo, &signing_key, "test-key",)
+            put_hub_ref_state_checkpoint(&store, &archive, &repo, &signer)
                 .await
                 .is_err()
         );
         // Retry reuses the immutable object written before the injected crash.
-        let object = archive_next_hub_ref_event(&store, &archive, &repo, &signing_key, "test-key")
+        let object = archive_next_hub_ref_event(&store, &archive, &repo, &signer)
             .await
             .unwrap()
             .unwrap();
-        let verifying_key = VerifyingKey::from(&signing_key);
-        let record = read_hub_ref_archive_record(&archive, &object, &verifying_key)
+        let trusted_keys = signer.trusted_keys();
+        let record = read_hub_ref_archive_record(&archive, &object, trusted_keys)
             .await
             .unwrap();
         assert_eq!(record.event.after.refs[0].head_sha.as_deref(), Some("next"));
@@ -1558,22 +1560,21 @@ mod tests {
         .unwrap();
         let anchor = HubRefBatchArchiveAnchor::from_pinned_record(
             &record,
-            &verifying_key,
+            trusted_keys,
             &pin,
             object.checksum_blake3(),
         )
         .unwrap();
-        let checkpoint =
-            put_hub_ref_state_checkpoint(&store, &archive, &repo, &signing_key, "test-key")
-                .await
-                .unwrap();
+        let checkpoint = put_hub_ref_state_checkpoint(&store, &archive, &repo, &signer)
+            .await
+            .unwrap();
         assert_eq!(checkpoint.state().archived_sequence, 1);
         assert_eq!(
             checkpoint.state().last_archived_receipt_digest.as_deref(),
             Some(object.checksum_blake3())
         );
         let checkpoint_record =
-            read_hub_ref_state_checkpoint(&archive, checkpoint.read_pin(), &verifying_key)
+            read_hub_ref_state_checkpoint(&archive, checkpoint.read_pin(), trusted_keys)
                 .await
                 .unwrap();
         assert_eq!(checkpoint_record.state, *checkpoint.state());
@@ -1598,15 +1599,14 @@ mod tests {
                 .unwrap(),
             HubRefBatchOutcome::Applied
         );
-        let chained_object =
-            archive_next_hub_ref_event(&store, &archive, &repo, &signing_key, "test-key")
-                .await
-                .unwrap()
-                .unwrap();
+        let chained_object = archive_next_hub_ref_event(&store, &archive, &repo, &signer)
+            .await
+            .unwrap()
+            .unwrap();
         let chained_record = read_hub_ref_archive_record_with_previous(
             &archive,
             &chained_object,
-            &verifying_key,
+            trusted_keys,
             &anchor,
         )
         .await
@@ -1627,7 +1627,7 @@ mod tests {
         .unwrap();
         let chained_anchor = HubRefBatchArchiveAnchor::from_pinned_record(
             &chained_record,
-            &verifying_key,
+            trusted_keys,
             &chained_pin,
             chained_object.checksum_blake3(),
         )
@@ -1650,7 +1650,7 @@ mod tests {
         let chained_bytes = std::fs::read(&chained_path).unwrap();
         std::fs::remove_file(&chained_path).unwrap();
         assert!(
-            archive_next_hub_ref_event(&store, &archive, &repo, &signing_key, "test-key")
+            archive_next_hub_ref_event(&store, &archive, &repo, &signer)
                 .await
                 .is_err()
         );
@@ -1662,15 +1662,14 @@ mod tests {
                 .is_some()
         );
         std::fs::write(&chained_path, chained_bytes).unwrap();
-        let third_object =
-            archive_next_hub_ref_event(&store, &archive, &repo, &signing_key, "test-key")
-                .await
-                .unwrap()
-                .unwrap();
+        let third_object = archive_next_hub_ref_event(&store, &archive, &repo, &signer)
+            .await
+            .unwrap()
+            .unwrap();
         let third_record = read_hub_ref_archive_record_with_previous(
             &archive,
             &third_object,
-            &verifying_key,
+            trusted_keys,
             &chained_anchor,
         )
         .await
@@ -1694,24 +1693,18 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let final_checkpoint =
-            put_hub_ref_state_checkpoint(&store, &archive, &repo, &signing_key, "test-key")
-                .await
-                .unwrap();
+        let final_checkpoint = put_hub_ref_state_checkpoint(&store, &archive, &repo, &signer)
+            .await
+            .unwrap();
         // A pinned earlier history must ignore later receipts and checkpoint objects.
-        crate::verify_hub_ref_checkpoint_archive(
-            &archive,
-            checkpoint.read_pin(),
-            &verifying_key,
-            1,
-        )
-        .await
-        .unwrap();
+        crate::verify_hub_ref_checkpoint_archive(&archive, checkpoint.read_pin(), trusted_keys, 1)
+            .await
+            .unwrap();
         assert!(
             crate::verify_hub_ref_checkpoint_archive(
                 &archive,
                 final_checkpoint.read_pin(),
-                &verifying_key,
+                trusted_keys,
                 2
             )
             .await
@@ -1720,7 +1713,7 @@ mod tests {
         crate::verify_hub_ref_checkpoint_archive(
             &archive,
             final_checkpoint.read_pin(),
-            &verifying_key,
+            trusted_keys,
             3,
         )
         .await
@@ -1734,7 +1727,7 @@ mod tests {
             crate::verify_hub_ref_checkpoint_archive(
                 &archive,
                 final_checkpoint.read_pin(),
-                &verifying_key,
+                trusted_keys,
                 3
             )
             .await
@@ -1750,7 +1743,7 @@ mod tests {
             crate::verify_hub_ref_checkpoint_history(
                 &archive,
                 final_checkpoint.read_pin(),
-                &verifying_key,
+                trusted_keys,
                 inventory,
             )
         };
@@ -1782,12 +1775,12 @@ mod tests {
         assert!(store.next_pending_hub_ref_event(&repo).await.is_err());
         std::fs::write(archive.path_for_key(object.key()), b"corrupted archive").unwrap();
         // Terminal verification still succeeds when only an earlier receipt is damaged.
-        read_hub_ref_state_checkpoint(&archive, final_checkpoint.read_pin(), &verifying_key)
+        read_hub_ref_state_checkpoint(&archive, final_checkpoint.read_pin(), trusted_keys)
             .await
             .unwrap();
         assert!(verify(digests.iter().copied()).await.is_err());
         assert!(
-            read_hub_ref_archive_record(&archive, &object, &verifying_key)
+            read_hub_ref_archive_record(&archive, &object, trusted_keys)
                 .await
                 .is_err()
         );
@@ -1801,6 +1794,182 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    async fn shadow_fixture(
+        repo: &str,
+    ) -> (
+        shardline_test_support::TempStorage,
+        LocalIndexStore,
+        shardline_storage::LocalObjectStore,
+    ) {
+        use crate::{HubRecoveryMode, HubRecoveryOutboxStore};
+
+        let (storage, store) = make_store();
+        store.create_repo(HubRepoType::Model, repo, false).unwrap();
+        store
+            .create_revision(repo, None, "base", "main", "Initial")
+            .unwrap();
+        store
+            .set_hub_recovery_mode(HubRecoveryMode::Shadow, Some("deploy"))
+            .await
+            .unwrap();
+        let archive =
+            shardline_storage::LocalObjectStore::new(storage.path().join("archive")).unwrap();
+        (storage, store, archive)
+    }
+
+    fn move_main(store: &LocalIndexStore, repo: &str, old: &str, new: &str) {
+        use crate::hub::{HubRefBatchOutcome, HubRefChange};
+
+        assert_eq!(
+            store
+                .change_refs_atomically(
+                    repo,
+                    &[HubRefChange {
+                        ref_name: "main".into(),
+                        expected_sha: Some(old.into()),
+                        new_sha: Some(new.into()),
+                        message: "Move main".into(),
+                    }],
+                )
+                .unwrap(),
+            HubRefBatchOutcome::Applied
+        );
+    }
+
+    fn archive_signer(key_id: &str, seed: u8) -> shardline_reliability::HubArchiveSigner {
+        shardline_reliability::HubArchiveSigner::new(
+            ed25519_dalek::SigningKey::from_bytes(&[seed; 32]),
+            key_id,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rotated_signer_extends_history_only_when_it_trusts_the_retired_key() {
+        use crate::{
+            archive_next_hub_ref_event, put_hub_ref_state_checkpoint,
+            verify_hub_ref_checkpoint_archive,
+        };
+
+        let repo = "rotation/repo";
+        let (_storage, store, archive) = shadow_fixture(repo).await;
+        let retired = archive_signer("k1", 1);
+        move_main(&store, repo, "base", "one");
+        archive_next_hub_ref_event(&store, &archive, repo, &retired)
+            .await
+            .unwrap()
+            .unwrap();
+        move_main(&store, repo, "one", "two");
+
+        let mut current = archive_signer("k2", 2);
+        assert!(
+            archive_next_hub_ref_event(&store, &archive, repo, &current)
+                .await
+                .is_err()
+        );
+        current
+            .trust_key("k1", retired.signing_key().verifying_key())
+            .unwrap();
+        archive_next_hub_ref_event(&store, &archive, repo, &current)
+            .await
+            .unwrap()
+            .unwrap();
+        let checkpoint = put_hub_ref_state_checkpoint(&store, &archive, repo, &current)
+            .await
+            .unwrap();
+        assert_eq!(checkpoint.read_pin().archived_sequence(), 2);
+        verify_hub_ref_checkpoint_archive(
+            &archive,
+            checkpoint.read_pin(),
+            current.trusted_keys(),
+            2,
+        )
+        .await
+        .unwrap();
+        assert!(
+            verify_hub_ref_checkpoint_archive(
+                &archive,
+                checkpoint.read_pin(),
+                archive_signer("k2", 2).trusted_keys(),
+                2,
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_under_another_key_leaves_a_verifiable_duplicate_receipt() {
+        use crate::{
+            archive_next_hub_ref_event, put_hub_ref_archive_record, put_hub_ref_state_checkpoint,
+            verify_hub_ref_checkpoint_archive,
+        };
+
+        let repo = "duplicate/repo";
+        let (_storage, store, archive) = shadow_fixture(repo).await;
+        let retired = archive_signer("k1", 1);
+        let mut current = archive_signer("k2", 2);
+        current
+            .trust_key("k1", retired.signing_key().verifying_key())
+            .unwrap();
+        for (old, new) in [("base", "one"), ("one", "two")] {
+            move_main(&store, repo, old, new);
+            // The receipt reaches the archive but its SQL mark is lost.
+            assert!(
+                archive_next_hub_ref_event(&FailArchiveMarkOnce(&store), &archive, repo, &retired)
+                    .await
+                    .is_err()
+            );
+            // The retry trusts the old signer but signs its own copy. Only the
+            // first receipt has a predecessor the retired signer can read.
+            let retry = if new == "one" { &retired } else { &current };
+            archive_next_hub_ref_event(&store, &archive, repo, retry)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let checkpoint = put_hub_ref_state_checkpoint(&store, &archive, repo, &current)
+            .await
+            .unwrap();
+        let verify = |limit| {
+            verify_hub_ref_checkpoint_archive(
+                &archive,
+                checkpoint.read_pin(),
+                current.trusted_keys(),
+                limit,
+            )
+        };
+        verify(3).await.unwrap();
+        // The bound covers retained candidates, not only sequence numbers.
+        assert!(matches!(
+            verify(2).await,
+            Err(crate::HubRecoveryError::RecordTooLarge)
+        ));
+
+        // An authentic receipt for a different event is still a conflict.
+        let conflicting = crate::hub_recovery::build_hub_ref_batch_event(
+            "deploy",
+            repo,
+            1,
+            &crate::hub_recovery::hub_ref_transaction_id(repo, 1),
+            &[crate::hub::HubRefChange {
+                ref_name: "main".into(),
+                expected_sha: Some("base".into()),
+                new_sha: Some("forged".into()),
+                message: String::new(),
+            }],
+            &[],
+        )
+        .unwrap();
+        put_hub_ref_archive_record(&archive, conflicting, &current)
+            .await
+            .unwrap();
+        assert!(matches!(
+            verify(10).await,
+            Err(crate::HubRecoveryError::IntegrityMismatch | crate::HubRecoveryError::Evidence(_))
+        ));
     }
 
     #[tokio::test]

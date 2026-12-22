@@ -627,6 +627,10 @@ fn configure_hub_recovery_from_env(
     let key_path = var("SHARDLINE_HUB_RECOVERY_SIGNING_KEY_FILE")
         .map_err(|_error| recovery_config_error("Hub recovery signing_key_path is required"))?;
     let signing_key = load_hub_recovery_signing_key_from_file(Path::new(&key_path))?;
+    let trusted_keys = match var("SHARDLINE_HUB_RECOVERY_TRUSTED_KEYS") {
+        Ok(value) => parse_hub_recovery_trusted_keys(&value)?,
+        Err(_) => Vec::new(),
+    };
     let archive_adapter = ObjectStorageAdapter::parse(
         &var("SHARDLINE_HUB_RECOVERY_OBJECT_STORAGE_ADAPTER")
             .map_err(|_error| recovery_config_error("Hub recovery archive adapter is required"))?,
@@ -652,9 +656,37 @@ fn configure_hub_recovery_from_env(
             deployment_id,
             key_id,
             signing_key,
+            trusted_keys,
             archive_s3,
         }),
     ))
+}
+
+/// Parses comma-separated `key_id=hex_public_key` entries. Key IDs that contain
+/// a comma cannot be represented and fail closed.
+fn parse_hub_recovery_trusted_keys(
+    value: &str,
+) -> Result<Vec<(String, ed25519_dalek::VerifyingKey)>, ServerConfigError> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            entry
+                .rsplit_once('=')
+                .and_then(|(key_id, encoded)| {
+                    shardline_reliability::validate_hub_ref_archive_key_id(key_id).ok()?;
+                    let bytes = <[u8; 32]>::try_from(hex::decode(encoded).ok()?).ok()?;
+                    let key = ed25519_dalek::VerifyingKey::from_bytes(&bytes).ok()?;
+                    Some((key_id.to_owned(), key))
+                })
+                .ok_or_else(|| {
+                    recovery_config_error(
+                        "invalid Hub recovery trusted_keys; expected key_id=hex_public_key entries",
+                    )
+                })
+        })
+        .collect()
 }
 
 fn parse_hub_recovery_mode(value: &str) -> Result<super::HubRecoveryMode, ServerConfigError> {
@@ -1037,6 +1069,15 @@ pub fn load_server_config_from_env_with_toml(
             "SHARDLINE_HUB_RECOVERY_SIGNING_KEY_FILE",
             hub.signing_key_path.clone(),
         );
+        set_if_unset(
+            "SHARDLINE_HUB_RECOVERY_TRUSTED_KEYS",
+            hub.trusted_keys.as_ref().map(|keys| {
+                keys.iter()
+                    .map(|(key_id, key)| format!("{key_id}={key}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            }),
+        );
         if let Some(archive) = &hub.archive {
             set_if_unset(
                 "SHARDLINE_HUB_RECOVERY_OBJECT_STORAGE_ADAPTER",
@@ -1326,6 +1367,7 @@ mod tests {
             "SHARDLINE_HUB_RECOVERY_DEPLOYMENT_ID",
             "SHARDLINE_HUB_RECOVERY_KEY_ID",
             "SHARDLINE_HUB_RECOVERY_SIGNING_KEY_FILE",
+            "SHARDLINE_HUB_RECOVERY_TRUSTED_KEYS",
             "SHARDLINE_HUB_RECOVERY_OBJECT_STORAGE_ADAPTER",
             "SHARDLINE_HUB_RECOVERY_S3_BUCKET",
             "SHARDLINE_HUB_RECOVERY_S3_REGION",
@@ -1384,6 +1426,7 @@ mod tests {
         key_bytes[31] = b'\n';
         key_file.write_all(&key_bytes).unwrap();
         key_file.flush().unwrap();
+        let retired = ed25519_dalek::SigningKey::from_bytes(&[8; 32]).verifying_key();
         let document = toml::from_str::<super::ShardlineTomlConfig>(&format!(
             r#"
 [recovery.hub]
@@ -1391,6 +1434,7 @@ mode = "shadow"
 deployment_id = "prod-eu1"
 key_id = "hub-archive-key-2026-01"
 signing_key_path = {:?}
+trusted_keys = {{ "hub-archive-key-2025-01" = "{}" }}
 [recovery.hub.archive]
 adapter = "s3"
 [recovery.hub.archive.s3]
@@ -1400,6 +1444,7 @@ endpoint = "https://archive.example.test"
 prefix = "hub-recovery"
 "#,
             key_file.path().to_str().unwrap(),
+            hex::encode(retired.as_bytes()),
         ))
         .unwrap();
 
@@ -1412,6 +1457,13 @@ prefix = "hub-recovery"
         assert_eq!(runtime.deployment_id, "prod-eu1");
         assert_eq!(runtime.key_id, "hub-archive-key-2026-01");
         assert_eq!(runtime.signing_key.len(), 32);
+        assert_eq!(
+            runtime.trusted_keys,
+            [("hub-archive-key-2025-01".to_owned(), retired)]
+        );
+        for invalid in ["missing-separator", "id=abcd", "=00", "a,b=00"] {
+            assert!(super::parse_hub_recovery_trusted_keys(invalid).is_err());
+        }
         assert_eq!(runtime.signing_key.expose_secret(), &key_bytes);
         assert_eq!(runtime.archive_s3.bucket(), "archive-bucket");
         assert_eq!(runtime.archive_s3.key_prefix(), Some("hub-recovery"));

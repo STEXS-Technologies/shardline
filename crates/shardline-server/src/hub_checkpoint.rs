@@ -41,8 +41,7 @@ pub async fn create_hub_ref_state_checkpoint(
         outbox.as_ref(),
         &resources.archive,
         repository_id,
-        &resources.signing_key,
-        &runtime.key_id,
+        &resources.signer,
     )
     .await
     .map_err(|error| ServerError::Io(Error::other(error)))

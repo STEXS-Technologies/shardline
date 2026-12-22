@@ -11,6 +11,7 @@ mod durable;
 mod error;
 mod event;
 mod event_metadata;
+mod hub_archive_keys;
 mod hub_ref_archive;
 mod hub_state_checkpoint;
 mod lifecycle_log;
@@ -62,6 +63,7 @@ pub use event::{
     verify_upload_lifecycle_head,
 };
 pub use event_metadata::{EvidenceEventMetadata, events_after_sequence};
+pub use hub_archive_keys::{HubArchiveSigner, HubArchiveTrustedKeys};
 pub use hub_ref_archive::{
     HubRefBatchArchiveAnchor, HubRefBatchArchiveCheckpointPin, HubRefBatchArchiveEvent,
     HubRefBatchArchiveRecordV1, HubRefBatchHead, HubRefBatchManifestReferenceV1,

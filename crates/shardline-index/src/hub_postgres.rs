@@ -1461,11 +1461,14 @@ mod tests {
         assert_eq!(first.domain_sequence, 1);
         let archive_root = shardline_test_support::TempStorage::new();
         let archive = LocalObjectStore::new(archive_root.path().join("archive")).unwrap();
-        let signing_key = SigningKey::from_bytes(&[31; 32]);
-        let archived_first =
-            put_hub_ref_archive_record(&archive, first.event.clone(), &signing_key, "pg-test-key")
-                .await
-                .unwrap();
+        let signer = shardline_reliability::HubArchiveSigner::new(
+            SigningKey::from_bytes(&[31; 32]),
+            "pg-test-key",
+        )
+        .unwrap();
+        let archived_first = put_hub_ref_archive_record(&archive, first.event.clone(), &signer)
+            .await
+            .unwrap();
         let mut out_of_order = first.clone();
         out_of_order.domain_sequence = 2;
         assert!(

@@ -313,6 +313,7 @@ async fn explicit_hub_shadow_builds_separate_archive_and_drainer() {
             deployment_id: "test-deployment".to_owned(),
             key_id: "test-key".to_owned(),
             signing_key: shardline_protocol::SecretBytes::new(vec![7; 32]),
+            trusted_keys: Vec::new(),
             archive_s3: shardline_storage::S3ObjectStoreConfig::new(
                 "archive-bucket".to_owned(),
                 "us-east-1".to_owned(),

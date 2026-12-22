@@ -1,7 +1,9 @@
 //! Private scratch database for offline Hub metadata inspection.
 use super::{HubRecoveryError, HubRefStateCheckpointReadPin, verify_archive};
 use rusqlite::{Connection, OptionalExtension, params};
-use shardline_reliability::{HubRefBatchArchiveEvent, HubRefStateCheckpointV1};
+use shardline_reliability::{
+    HubArchiveTrustedKeys, HubRefBatchArchiveEvent, HubRefStateCheckpointV1,
+};
 
 /// A single repository's replayed metadata. The database exists only for the
 /// lifetime of this handle. No live database, policy or serving path is attached.
@@ -28,7 +30,7 @@ fn storage(error: impl std::fmt::Display) -> HubRecoveryError {
 pub async fn replay_hub_metadata<S: shardline_storage::AsyncObjectStore>(
     store: &S,
     pin: &HubRefStateCheckpointReadPin,
-    verifying_key: &ed25519_dalek::VerifyingKey,
+    trusted_keys: &HubArchiveTrustedKeys,
     max_receipts: usize,
     max_input_bytes: usize,
 ) -> Result<HubMetadataReplay, HubRecoveryError>
@@ -37,7 +39,7 @@ where
 {
     let mut replay = HubMetadataReplay::new(max_input_bytes)?;
     let checkpoint =
-        verify_archive(store, pin, verifying_key, max_receipts, Some(&mut replay)).await?;
+        verify_archive(store, pin, trusted_keys, max_receipts, Some(&mut replay)).await?;
     replay.check_heads(&checkpoint.state)?;
     Ok(replay)
 }

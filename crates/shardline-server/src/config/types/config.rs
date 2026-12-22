@@ -103,6 +103,8 @@ pub(crate) struct HubRecoveryRuntimeConfig {
     pub(crate) deployment_id: String,
     pub(crate) key_id: String,
     pub(crate) signing_key: SecretBytes,
+    /// Other signers' public keys accepted when reading the archive.
+    pub(crate) trusted_keys: Vec<(String, ed25519_dalek::VerifyingKey)>,
     pub(crate) archive_s3: S3ObjectStoreConfig,
 }
 
@@ -113,6 +115,7 @@ impl std::fmt::Debug for HubRecoveryRuntimeConfig {
             .field("deployment_id", &self.deployment_id)
             .field("key_id", &self.key_id)
             .field("signing_key", &"<redacted>")
+            .field("trusted_keys", &self.trusted_keys)
             .field("archive_s3", &self.archive_s3)
             .finish()
     }

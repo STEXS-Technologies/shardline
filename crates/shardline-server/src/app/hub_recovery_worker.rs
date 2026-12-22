@@ -9,10 +9,10 @@ use std::{
     time::Duration,
 };
 
-use ed25519_dalek::SigningKey;
 use shardline_index::{
     HubRecoveryOutboxStore, MAX_PENDING_REPOSITORY_PAGE, archive_next_hub_ref_event,
 };
+use shardline_reliability::HubArchiveSigner;
 use shardline_server_core::ServerObjectStore;
 use tokio::task::JoinHandle;
 
@@ -30,18 +30,16 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 pub(super) fn spawn(
     outbox: Arc<dyn HubRecoveryOutboxStore>,
     archive: ServerObjectStore,
-    signing_key: SigningKey,
-    key_id: String,
+    signer: HubArchiveSigner,
     stopped: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
-    tokio::spawn(run(outbox, archive, signing_key, key_id, stopped))
+    tokio::spawn(run(outbox, archive, signer, stopped))
 }
 
 async fn run(
     outbox: Arc<dyn HubRecoveryOutboxStore>,
     archive: ServerObjectStore,
-    signing_key: SigningKey,
-    key_id: String,
+    signer: HubArchiveSigner,
     stopped: Arc<AtomicBool>,
 ) {
     let maximum_page_size =
@@ -59,8 +57,7 @@ async fn run(
         let result = drain_page(
             outbox.as_ref(),
             &archive,
-            &signing_key,
-            &key_id,
+            &signer,
             &stopped,
             &mut cursor,
             page_size,
@@ -113,8 +110,7 @@ enum PageOutcome {
 async fn drain_page(
     outbox: &dyn HubRecoveryOutboxStore,
     archive: &ServerObjectStore,
-    signing_key: &SigningKey,
-    key_id: &str,
+    signer: &HubArchiveSigner,
     stopped: &AtomicBool,
     cursor: &mut Option<String>,
     page_size: NonZeroUsize,
@@ -146,7 +142,7 @@ async fn drain_page(
         let result = tokio::select! {
             result = tokio::time::timeout(
                 timeouts::REQUEST_TOTAL,
-                archive_next_hub_ref_event(outbox, archive, &repository_id, signing_key, key_id),
+                archive_next_hub_ref_event(outbox, archive, &repository_id, signer),
             ) => result,
             () = wait_until_stopped(stopped) => return Ok(PageOutcome::Stopped),
         };
@@ -208,6 +204,10 @@ mod tests {
     };
 
     use super::*;
+
+    fn signer() -> HubArchiveSigner {
+        HubArchiveSigner::new(ed25519_dalek::SigningKey::from_bytes(&[1; 32]), "key-1").unwrap()
+    }
 
     struct StopOnPage {
         stopped: Arc<AtomicBool>,
@@ -288,14 +288,7 @@ mod tests {
             mark_calls,
         });
 
-        run(
-            outbox,
-            ServerObjectStore::blackhole(),
-            SigningKey::from_bytes(&[1; 32]),
-            "key-1".to_owned(),
-            stopped,
-        )
-        .await;
+        run(outbox, ServerObjectStore::blackhole(), signer(), stopped).await;
 
         assert_eq!(page_calls.load(Ordering::Relaxed), 1);
     }
@@ -320,8 +313,7 @@ mod tests {
         let result = drain_page(
             &outbox,
             &ServerObjectStore::blackhole(),
-            &SigningKey::from_bytes(&[1; 32]),
-            "key-1",
+            &signer(),
             &stopped,
             &mut cursor,
             PAGE_SIZE,
@@ -351,8 +343,7 @@ mod tests {
         let result = drain_page(
             &outbox,
             &ServerObjectStore::blackhole(),
-            &SigningKey::from_bytes(&[1; 32]),
-            "key-1",
+            &signer(),
             &stopped,
             &mut cursor,
             PAGE_SIZE,

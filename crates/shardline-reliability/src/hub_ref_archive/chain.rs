@@ -4,11 +4,9 @@
 //! transaction ID and therefore changes for each batch. This layer reuses the
 //! existing StateChronicle commit body and signature format.
 
-use ed25519_dalek::VerifyingKey;
-
 use crate::{
-    ReliabilityError, ReliabilityMerkleCommit, build_reliability_merkle_commit,
-    build_reliability_merkle_commit_with_previous,
+    HubArchiveTrustedKeys, ReliabilityError, ReliabilityMerkleCommit,
+    build_reliability_merkle_commit, build_reliability_merkle_commit_with_previous,
 };
 
 use super::{
@@ -100,7 +98,7 @@ impl HubRefBatchArchiveAnchor {
     /// unsupported schema.
     pub fn from_pinned_record(
         record: &HubRefBatchArchiveRecordV1,
-        verifying_key: &VerifyingKey,
+        trusted_keys: &HubArchiveTrustedKeys,
         pin: &HubRefBatchArchiveCheckpointPin,
         verified_archive_digest_blake3: &str,
     ) -> Result<Self, ReliabilityError> {
@@ -123,7 +121,7 @@ impl HubRefBatchArchiveAnchor {
                 "trusted Hub archive anchor does not bind its event".into(),
             ));
         }
-        crate::compatibility::verify_commit_signature(&record.signed_commit, verifying_key)?;
+        trusted_keys.verify(&record.signed_commit)?;
         let mut event_commitment = event_commitment;
         event_commitment.body = record.signed_commit.body.clone();
         Ok(anchor_from_record(record, event_commitment))
@@ -193,7 +191,7 @@ impl HubRefBatchArchiveRecordV1 {
     /// parent and state-root links.
     pub fn verify_with_previous(
         &self,
-        verifying_key: &VerifyingKey,
+        trusted_keys: &HubArchiveTrustedKeys,
         previous: &HubRefBatchArchiveAnchor,
     ) -> Result<HubRefBatchArchiveAnchor, ReliabilityError> {
         validate_record_schema(self)?;
@@ -204,7 +202,7 @@ impl HubRefBatchArchiveRecordV1 {
         verify_record_against(
             self,
             &expected,
-            verifying_key,
+            trusted_keys,
             "signed Hub archive commitment does not extend its trusted predecessor",
         )?;
         Ok(anchor_from_record(self, expected))
@@ -217,10 +215,10 @@ impl HubRefBatchArchiveRecordV1 {
     /// or an encoded record over the archive size bound.
     pub fn canonical_bytes_with_previous(
         &self,
-        verifying_key: &VerifyingKey,
+        trusted_keys: &HubArchiveTrustedKeys,
         previous: &HubRefBatchArchiveAnchor,
     ) -> Result<Vec<u8>, ReliabilityError> {
-        self.verify_with_previous(verifying_key, previous)?;
+        self.verify_with_previous(trusted_keys, previous)?;
         encode_record(self)
     }
 
@@ -231,11 +229,11 @@ impl HubRefBatchArchiveRecordV1 {
     /// predecessor-discontinuous records.
     pub fn decode_with_previous(
         bytes: &[u8],
-        verifying_key: &VerifyingKey,
+        trusted_keys: &HubArchiveTrustedKeys,
         previous: &HubRefBatchArchiveAnchor,
     ) -> Result<(Self, HubRefBatchArchiveAnchor), ReliabilityError> {
         let record = decode_record(bytes)?;
-        let next = record.verify_with_previous(verifying_key, previous)?;
+        let next = record.verify_with_previous(trusted_keys, previous)?;
         Ok((record, next))
     }
 
@@ -251,14 +249,14 @@ impl HubRefBatchArchiveRecordV1 {
     /// event-mismatched records.
     pub fn decode_pinned_anchor(
         bytes: &[u8],
-        verifying_key: &VerifyingKey,
+        trusted_keys: &HubArchiveTrustedKeys,
         pin: &HubRefBatchArchiveCheckpointPin,
         verified_archive_digest_blake3: &str,
     ) -> Result<(Self, HubRefBatchArchiveAnchor), ReliabilityError> {
         let record = decode_record(bytes)?;
         let anchor = HubRefBatchArchiveAnchor::from_pinned_record(
             &record,
-            verifying_key,
+            trusted_keys,
             pin,
             verified_archive_digest_blake3,
         )?;
@@ -334,13 +332,13 @@ fn anchor_from_record(
 pub(super) fn verify_record_against(
     record: &HubRefBatchArchiveRecordV1,
     expected: &ReliabilityMerkleCommit,
-    verifying_key: &VerifyingKey,
+    trusted_keys: &HubArchiveTrustedKeys,
     mismatch: &'static str,
 ) -> Result<(), ReliabilityError> {
     if record.signed_commit.body != expected.body {
         return Err(ReliabilityError::Merkle(mismatch.into()));
     }
-    crate::compatibility::verify_commit_signature(&record.signed_commit, verifying_key)
+    trusted_keys.verify(&record.signed_commit)
 }
 
 pub(super) fn encode_record(
@@ -458,7 +456,7 @@ mod tests {
 
     fn pinned_anchor(
         record: &HubRefBatchArchiveRecordV1,
-        verifying_key: &VerifyingKey,
+        trusted_keys: &HubArchiveTrustedKeys,
         digest: &str,
     ) -> HubRefBatchArchiveAnchor {
         let state = &record.event.after;
@@ -471,27 +469,27 @@ mod tests {
             digest,
         )
         .unwrap();
-        HubRefBatchArchiveAnchor::from_pinned_record(record, verifying_key, &pin, digest).unwrap()
+        HubRefBatchArchiveAnchor::from_pinned_record(record, trusted_keys, &pin, digest).unwrap()
     }
 
     #[test]
     fn transaction_ids_and_touched_ref_sets_may_change_in_a_linked_suffix() {
         let key = SigningKey::from_bytes(&[31; 32]);
-        let verifying_key = VerifyingKey::from(&key);
+        let trusted_keys = HubArchiveTrustedKeys::new("hub-test-key", key.verifying_key()).unwrap();
         let first = sign_genesis(
             event(1, "tx-main", "org/repo", "main", Some("m0"), Some("m1")),
             &key,
         );
         // The fixture pins this authenticated first receipt as the external
         // checkpoint; subsequent verification is strictly predecessor-aware.
-        let first_anchor = pinned_anchor(&first, &verifying_key, &"a".repeat(64));
+        let first_anchor = pinned_anchor(&first, &trusted_keys, &"a".repeat(64));
         let second = sign_next(
             event(2, "tx-tags", "org/repo", "refs/tags/v1", None, Some("t1")),
             &key,
             &first_anchor,
         );
         let second_anchor = second
-            .verify_with_previous(&verifying_key, &first_anchor)
+            .verify_with_previous(&trusted_keys, &first_anchor)
             .unwrap();
         let third = sign_next(
             event(
@@ -507,7 +505,7 @@ mod tests {
         );
 
         let final_anchor = third
-            .verify_with_previous(&verifying_key, &second_anchor)
+            .verify_with_previous(&trusted_keys, &second_anchor)
             .unwrap();
         assert_eq!(final_anchor.sequence(), 3);
         assert_eq!(second.event.operation.operation_id, "tx-tags");
@@ -522,12 +520,12 @@ mod tests {
     #[test]
     fn predecessor_rejects_wrong_domain_sequence_and_forks() {
         let key = SigningKey::from_bytes(&[32; 32]);
-        let verifying_key = VerifyingKey::from(&key);
+        let trusted_keys = HubArchiveTrustedKeys::new("hub-test-key", key.verifying_key()).unwrap();
         let first = sign_genesis(
             event(1, "tx-1", "org/repo", "main", Some("a"), Some("b")),
             &key,
         );
-        let anchor = pinned_anchor(&first, &verifying_key, &"b".repeat(64));
+        let anchor = pinned_anchor(&first, &trusted_keys, &"b".repeat(64));
 
         for wrong_domain in [
             event_in_domain(
@@ -606,12 +604,10 @@ mod tests {
             &key,
             &anchor,
         );
-        let canonical_anchor = fork_a
-            .verify_with_previous(&verifying_key, &anchor)
-            .unwrap();
+        let canonical_anchor = fork_a.verify_with_previous(&trusted_keys, &anchor).unwrap();
         assert!(
             fork_b
-                .verify_with_previous(&verifying_key, &canonical_anchor)
+                .verify_with_previous(&trusted_keys, &canonical_anchor)
                 .is_err()
         );
 
@@ -621,13 +617,11 @@ mod tests {
         let competing_child = sign_next(
             event(3, "tx-3b", "org/repo", "refs/tags/v2", None, Some("tag-2")),
             &key,
-            &fork_b
-                .verify_with_previous(&verifying_key, &anchor)
-                .unwrap(),
+            &fork_b.verify_with_previous(&trusted_keys, &anchor).unwrap(),
         );
         assert!(
             competing_child
-                .verify_with_previous(&verifying_key, &canonical_anchor)
+                .verify_with_previous(&trusted_keys, &canonical_anchor)
                 .is_err()
         );
     }
@@ -635,12 +629,12 @@ mod tests {
     #[test]
     fn linked_receipts_reject_event_or_parent_tampering_and_decode_from_anchor() {
         let key = SigningKey::from_bytes(&[33; 32]);
-        let verifying_key = VerifyingKey::from(&key);
+        let trusted_keys = HubArchiveTrustedKeys::new("hub-test-key", key.verifying_key()).unwrap();
         let first = sign_genesis(
             event(1, "tx-1", "org/repo", "main", Some("a"), Some("b")),
             &key,
         );
-        let first_bytes = first.canonical_bytes(&verifying_key).unwrap();
+        let first_bytes = first.canonical_bytes(&trusted_keys).unwrap();
         let first_pin = HubRefBatchArchiveCheckpointPin::new(
             "deploy-a",
             "shardline-hub",
@@ -653,7 +647,7 @@ mod tests {
         assert!(
             HubRefBatchArchiveRecordV1::decode_pinned_anchor(
                 &first_bytes,
-                &verifying_key,
+                &trusted_keys,
                 &first_pin,
                 &"d".repeat(64),
             )
@@ -671,7 +665,7 @@ mod tests {
         assert!(
             HubRefBatchArchiveRecordV1::decode_pinned_anchor(
                 &first_bytes,
-                &verifying_key,
+                &trusted_keys,
                 &wrong_domain_pin,
                 &"c".repeat(64),
             )
@@ -679,7 +673,7 @@ mod tests {
         );
         let (decoded_first, first_anchor) = HubRefBatchArchiveRecordV1::decode_pinned_anchor(
             &first_bytes,
-            &verifying_key,
+            &trusted_keys,
             &first_pin,
             &"c".repeat(64),
         )
@@ -692,10 +686,10 @@ mod tests {
             &first_anchor,
         );
         let bytes = second
-            .canonical_bytes_with_previous(&verifying_key, &first_anchor)
+            .canonical_bytes_with_previous(&trusted_keys, &first_anchor)
             .unwrap();
         let (decoded_second, second_anchor) =
-            HubRefBatchArchiveRecordV1::decode_with_previous(&bytes, &verifying_key, &first_anchor)
+            HubRefBatchArchiveRecordV1::decode_with_previous(&bytes, &trusted_keys, &first_anchor)
                 .unwrap();
         assert_eq!(decoded_second, second);
         assert_eq!(second_anchor.sequence(), 2);
@@ -710,7 +704,7 @@ mod tests {
             .head_sha = Some("forged".into());
         assert!(
             tampered_event
-                .verify_with_previous(&verifying_key, &first_anchor)
+                .verify_with_previous(&trusted_keys, &first_anchor)
                 .is_err()
         );
 
@@ -718,7 +712,7 @@ mod tests {
         tampered_parent.signed_commit.body.parent_commit_id = None;
         assert!(
             tampered_parent
-                .verify_with_previous(&verifying_key, &first_anchor)
+                .verify_with_previous(&trusted_keys, &first_anchor)
                 .is_err()
         );
     }

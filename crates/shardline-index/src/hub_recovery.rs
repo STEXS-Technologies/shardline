@@ -12,13 +12,13 @@ pub use replay::{HubMetadataReplay, replay_hub_metadata};
 
 use crate::hub::{HubRef, HubRefChange, canonical_ref_name};
 use async_trait::async_trait;
-use ed25519_dalek::{SigningKey, VerifyingKey};
 use shardline_protocol::ByteRange;
 use shardline_reliability::{
-    HubRefBatchArchiveAnchor, HubRefBatchArchiveCheckpointPin, HubRefBatchArchiveEvent,
-    HubRefBatchArchiveRecordV1, HubRefBatchHead, HubRefBatchManifestReferenceV1,
-    HubRefBatchSnapshot, HubRefStateCheckpointRecordV1, HubRefStateCheckpointV1,
-    MAX_HUB_REF_ARCHIVE_RECORD_BYTES, ReliabilityError, SnapshotEvidenceEvent,
+    HubArchiveSigner, HubArchiveTrustedKeys, HubRefBatchArchiveAnchor,
+    HubRefBatchArchiveCheckpointPin, HubRefBatchArchiveEvent, HubRefBatchArchiveRecordV1,
+    HubRefBatchHead, HubRefBatchManifestReferenceV1, HubRefBatchSnapshot,
+    HubRefStateCheckpointRecordV1, HubRefStateCheckpointV1, MAX_HUB_REF_ARCHIVE_RECORD_BYTES,
+    ReliabilityError, SnapshotEvidenceEvent,
 };
 use shardline_storage::{AsyncObjectStore, ObjectBody, ObjectIntegrity, ObjectKey};
 use std::num::NonZeroUsize;
@@ -391,7 +391,7 @@ fn verify_checkpoint_terminal_receipt_refs(
 async fn verify_hub_ref_checkpoint_terminal_receipt<S: AsyncObjectStore>(
     store: &S,
     state: &HubRefStateCheckpointV1,
-    verifying_key: &VerifyingKey,
+    trusted_keys: &HubArchiveTrustedKeys,
 ) -> Result<(), HubRecoveryError> {
     if state.archived_sequence == 0 {
         return Ok(());
@@ -417,7 +417,7 @@ async fn verify_hub_ref_checkpoint_terminal_receipt<S: AsyncObjectStore>(
     )?;
     let (receipt, _anchor) = HubRefBatchArchiveRecordV1::decode_pinned_anchor(
         &receipt_bytes,
-        verifying_key,
+        trusted_keys,
         &pin,
         digest,
     )?;
@@ -683,35 +683,37 @@ impl HubRecoveryArchiveObject {
 pub async fn put_hub_ref_archive_record<S: AsyncObjectStore>(
     store: &S,
     event: HubRefBatchArchiveEvent,
-    signing_key: &SigningKey,
-    key_id: &str,
+    signer: &HubArchiveSigner,
 ) -> Result<HubRecoveryArchiveObject, HubRecoveryError> {
-    put_hub_ref_archive_record_inner(store, event, signing_key, key_id, None).await
+    put_hub_ref_archive_record_inner(store, event, signer, None).await
 }
 
 async fn put_hub_ref_archive_record_inner<S: AsyncObjectStore>(
     store: &S,
     event: HubRefBatchArchiveEvent,
-    signing_key: &SigningKey,
-    key_id: &str,
+    signer: &HubArchiveSigner,
     previous: Option<&HubRefBatchArchiveAnchor>,
 ) -> Result<HubRecoveryArchiveObject, HubRecoveryError> {
     if previous.is_none() && event.sequence != 1 {
         return Err(HubRecoveryError::SequenceGap);
     }
-    let verifying_key = VerifyingKey::from(signing_key);
+    let trusted_keys = signer.trusted_keys();
     let record = match previous {
         Some(previous) => HubRefBatchArchiveRecordV1::sign_with_previous_with_key_id(
             event,
-            signing_key,
-            key_id,
+            signer.signing_key(),
+            signer.key_id(),
             previous,
         )?,
-        None => HubRefBatchArchiveRecordV1::sign_with_key_id(event, signing_key, key_id)?,
+        None => HubRefBatchArchiveRecordV1::sign_with_key_id(
+            event,
+            signer.signing_key(),
+            signer.key_id(),
+        )?,
     };
     let bytes = match previous {
-        Some(previous) => record.canonical_bytes_with_previous(&verifying_key, previous)?,
-        None => record.canonical_bytes(&verifying_key)?,
+        Some(previous) => record.canonical_bytes_with_previous(trusted_keys, previous)?,
+        None => record.canonical_bytes(trusted_keys)?,
     };
     let integrity = ObjectIntegrity::for_bytes(&bytes);
     let checksum = integrity.hash().hex_string();
@@ -734,7 +736,7 @@ async fn put_hub_ref_archive_record_inner<S: AsyncObjectStore>(
         event: record.event.clone(),
     };
     let verified =
-        read_hub_ref_archive_record_inner(store, &object, &verifying_key, previous).await?;
+        read_hub_ref_archive_record_inner(store, &object, trusted_keys, previous).await?;
     if verified.event != object.event {
         return Err(HubRecoveryError::IntegrityMismatch);
     }
@@ -750,9 +752,9 @@ async fn put_hub_ref_archive_record_inner<S: AsyncObjectStore>(
 pub async fn read_hub_ref_archive_record<S: AsyncObjectStore>(
     store: &S,
     object: &HubRecoveryArchiveObject,
-    verifying_key: &VerifyingKey,
+    trusted_keys: &HubArchiveTrustedKeys,
 ) -> Result<HubRefBatchArchiveRecordV1, HubRecoveryError> {
-    read_hub_ref_archive_record_inner(store, object, verifying_key, None).await
+    read_hub_ref_archive_record_inner(store, object, trusted_keys, None).await
 }
 
 /// Reads and verifies a Hub archive receipt against its signed predecessor.
@@ -762,16 +764,16 @@ pub async fn read_hub_ref_archive_record<S: AsyncObjectStore>(
 pub async fn read_hub_ref_archive_record_with_previous<S: AsyncObjectStore>(
     store: &S,
     object: &HubRecoveryArchiveObject,
-    verifying_key: &VerifyingKey,
+    trusted_keys: &HubArchiveTrustedKeys,
     previous: &HubRefBatchArchiveAnchor,
 ) -> Result<HubRefBatchArchiveRecordV1, HubRecoveryError> {
-    read_hub_ref_archive_record_inner(store, object, verifying_key, Some(previous)).await
+    read_hub_ref_archive_record_inner(store, object, trusted_keys, Some(previous)).await
 }
 
 async fn read_hub_ref_archive_record_inner<S: AsyncObjectStore>(
     store: &S,
     object: &HubRecoveryArchiveObject,
-    verifying_key: &VerifyingKey,
+    trusted_keys: &HubArchiveTrustedKeys,
     previous: Option<&HubRefBatchArchiveAnchor>,
 ) -> Result<HubRefBatchArchiveRecordV1, HubRecoveryError> {
     let bytes = read_verified_hub_archive_bytes(
@@ -783,9 +785,9 @@ async fn read_hub_ref_archive_record_inner<S: AsyncObjectStore>(
     .await?;
     let record = match previous {
         Some(previous) => {
-            HubRefBatchArchiveRecordV1::decode_with_previous(&bytes, verifying_key, previous)?.0
+            HubRefBatchArchiveRecordV1::decode_with_previous(&bytes, trusted_keys, previous)?.0
         }
-        None => HubRefBatchArchiveRecordV1::decode(&bytes, verifying_key)?,
+        None => HubRefBatchArchiveRecordV1::decode(&bytes, trusted_keys)?,
     };
     if previous.is_none() && record.event.sequence != 1 {
         return Err(HubRecoveryError::SequenceGap);
@@ -856,8 +858,7 @@ pub async fn put_hub_ref_state_checkpoint<O, S>(
     outbox: &O,
     store: &S,
     repository_id: &str,
-    signing_key: &SigningKey,
-    key_id: &str,
+    signer: &HubArchiveSigner,
 ) -> Result<HubRefStateCheckpointArchiveObject, HubRecoveryError>
 where
     O: HubRecoveryOutboxStore + ?Sized,
@@ -871,7 +872,7 @@ where
     if source.committed_sequence != source.archived_sequence {
         return Err(HubRecoveryError::SequenceGap);
     }
-    let verifying_key = VerifyingKey::from(signing_key);
+    let trusted_keys = signer.trusted_keys();
     let state = HubRefStateCheckpointV1::new(
         deployment_id.to_owned(),
         source.repository_id,
@@ -880,10 +881,13 @@ where
         source.archived_sequence,
         source.last_archived_receipt_digest,
     )?;
-    verify_hub_ref_checkpoint_terminal_receipt(store, &state, &verifying_key).await?;
-    let record =
-        HubRefStateCheckpointRecordV1::sign_with_key_id(state.clone(), signing_key, key_id)?;
-    let bytes = record.canonical_bytes(&verifying_key)?;
+    verify_hub_ref_checkpoint_terminal_receipt(store, &state, trusted_keys).await?;
+    let record = HubRefStateCheckpointRecordV1::sign_with_key_id(
+        state.clone(),
+        signer.signing_key(),
+        signer.key_id(),
+    )?;
+    let bytes = record.canonical_bytes(trusted_keys)?;
     let integrity = ObjectIntegrity::for_bytes(&bytes);
     let checksum = integrity.hash().hex_string();
     let key = hub_ref_checkpoint_archive_key(
@@ -905,8 +909,7 @@ where
         state.archived_sequence,
     )?;
     let object = HubRefStateCheckpointArchiveObject { pin, state };
-    let verified =
-        decode_hub_ref_state_checkpoint(store, object.read_pin(), &verifying_key).await?;
+    let verified = decode_hub_ref_state_checkpoint(store, object.read_pin(), trusted_keys).await?;
     if verified.state != object.state {
         return Err(HubRecoveryError::IntegrityMismatch);
     }
@@ -922,10 +925,10 @@ where
 pub async fn read_hub_ref_state_checkpoint<S: AsyncObjectStore>(
     store: &S,
     pin: &HubRefStateCheckpointReadPin,
-    verifying_key: &VerifyingKey,
+    trusted_keys: &HubArchiveTrustedKeys,
 ) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError> {
-    let record = decode_hub_ref_state_checkpoint(store, pin, verifying_key).await?;
-    verify_hub_ref_checkpoint_terminal_receipt(store, &record.state, verifying_key).await?;
+    let record = decode_hub_ref_state_checkpoint(store, pin, trusted_keys).await?;
+    verify_hub_ref_checkpoint_terminal_receipt(store, &record.state, trusted_keys).await?;
     Ok(record)
 }
 
@@ -945,11 +948,12 @@ pub async fn read_hub_ref_state_checkpoint<S: AsyncObjectStore>(
 pub async fn verify_hub_ref_checkpoint_history<'digest, S: AsyncObjectStore>(
     store: &S,
     pin: &HubRefStateCheckpointReadPin,
-    verifying_key: &VerifyingKey,
+    trusted_keys: &HubArchiveTrustedKeys,
     receipt_digests: impl IntoIterator<Item = &'digest str>,
 ) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError> {
-    let checkpoint = decode_hub_ref_state_checkpoint(store, pin, verifying_key).await?;
-    verify_receipt_inventory(store, checkpoint, verifying_key, receipt_digests, None).await
+    let checkpoint = decode_hub_ref_state_checkpoint(store, pin, trusted_keys).await?;
+    let inventory = receipt_digests.into_iter().map(|digest| [digest]);
+    verify_receipt_inventory(store, checkpoint, trusted_keys, inventory, None).await
 }
 
 /// Discovers receipts for a pinned Hub checkpoint using the archive alone.
@@ -959,31 +963,31 @@ pub async fn verify_hub_ref_checkpoint_history<'digest, S: AsyncObjectStore>(
 /// externally prepared ordered inventory.
 ///
 /// # Errors
-/// Rejects excessive sequence counts, duplicate candidates, gaps, malformed
-/// receipt names, invalid referenced trees and any signature or chain failure.
+/// Rejects excessive receipt counts, conflicting or unauthenticated candidates,
+/// gaps, malformed receipt names, invalid referenced trees and any signature or chain failure.
 pub async fn verify_hub_ref_checkpoint_archive<S: AsyncObjectStore>(
     store: &S,
     pin: &HubRefStateCheckpointReadPin,
-    verifying_key: &VerifyingKey,
+    trusted_keys: &HubArchiveTrustedKeys,
     max_receipts: usize,
 ) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError>
 where
     S::Error: 'static,
 {
-    verify_archive(store, pin, verifying_key, max_receipts, None).await
+    verify_archive(store, pin, trusted_keys, max_receipts, None).await
 }
 
 async fn verify_archive<S: AsyncObjectStore>(
     store: &S,
     pin: &HubRefStateCheckpointReadPin,
-    verifying_key: &VerifyingKey,
+    trusted_keys: &HubArchiveTrustedKeys,
     max_receipts: usize,
     replay: Option<&mut HubMetadataReplay>,
 ) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError>
 where
     S::Error: 'static,
 {
-    let checkpoint = decode_hub_ref_state_checkpoint(store, pin, verifying_key).await?;
+    let checkpoint = decode_hub_ref_state_checkpoint(store, pin, trusted_keys).await?;
     let count = usize::try_from(checkpoint.state.archived_sequence)
         .map_err(|_overflow| HubRecoveryError::RecordTooLarge)?;
     if count > max_receipts {
@@ -996,7 +1000,8 @@ where
     let path = hub_receipt_prefix(pin.deployment_id(), pin.repository_id());
     let prefix = shardline_storage::ObjectPrefix::parse(&path)
         .map_err(|_invalid| HubRecoveryError::InvalidCheckpointSource)?;
-    let mut inventory = std::collections::BTreeMap::new();
+    let mut inventory = std::collections::BTreeMap::<u64, Vec<String>>::new();
+    let mut candidates = 0_usize;
     type VisitError = Box<dyn std::error::Error + Send + Sync>;
     store
         .visit_prefix(&prefix, |entry| -> Result<(), VisitError> {
@@ -1021,12 +1026,20 @@ where
             let sequence = number
                 .parse::<u64>()
                 .map_err(|_invalid| HubRecoveryError::IntegrityMismatch)?;
-            if sequence == 0
-                || (sequence <= pin.archived_sequence()
-                    && inventory.insert(sequence, digest.to_owned()).is_some())
-            {
+            if sequence == 0 {
                 return Err(HubRecoveryError::IntegrityMismatch.into());
             }
+            if sequence > pin.archived_sequence() {
+                return Ok(());
+            }
+            candidates = candidates.saturating_add(1);
+            if candidates > max_receipts {
+                return Err(HubRecoveryError::RecordTooLarge.into());
+            }
+            inventory
+                .entry(sequence)
+                .or_default()
+                .push(digest.to_owned());
             Ok(())
         })
         .await
@@ -1040,8 +1053,8 @@ where
     verify_receipt_inventory(
         store,
         checkpoint,
-        verifying_key,
-        inventory.values().map(String::as_str),
+        trusted_keys,
+        inventory.into_values(),
         replay,
     )
     .await
@@ -1078,58 +1091,103 @@ async fn verify_tree_reference<S: AsyncObjectStore>(
     Ok(bytes)
 }
 
-async fn verify_receipt_inventory<'digest, S: AsyncObjectStore>(
+/// Reads one receipt candidate and authenticates it at this chain position.
+async fn read_chained_receipt<S: AsyncObjectStore>(
+    store: &S,
+    state: &HubRefStateCheckpointV1,
+    trusted_keys: &HubArchiveTrustedKeys,
+    sequence: u64,
+    digest: &str,
+    previous: Option<&HubRefBatchArchiveAnchor>,
+    replay: Option<&mut HubMetadataReplay>,
+) -> Result<(HubRefBatchArchiveRecordV1, HubRefBatchArchiveAnchor), HubRecoveryError> {
+    if !valid_receipt_digest(digest) {
+        return Err(HubRecoveryError::IntegrityMismatch);
+    }
+    let key = hub_ref_archive_key(&state.deployment_id, &state.repository_id, sequence, digest)?;
+    let limit = replay
+        .as_ref()
+        .map_or(MAX_HUB_REF_ARCHIVE_RECORD_BYTES, |db| {
+            db.remaining.min(MAX_HUB_REF_ARCHIVE_RECORD_BYTES)
+        });
+    let bytes = read_bounded_archive_object(store, &key, digest, None, limit).await?;
+    if let Some(db) = replay {
+        db.charge(bytes.len())?;
+    }
+    if let Some(parent) = previous {
+        return Ok(HubRefBatchArchiveRecordV1::decode_with_previous(
+            &bytes,
+            trusted_keys,
+            parent,
+        )?);
+    }
+    let genesis = HubRefBatchArchiveCheckpointPin::new(
+        state.deployment_id.clone(),
+        "shardline-hub",
+        state.deployment_id.clone(),
+        state.repository_id.clone(),
+        sequence,
+        digest,
+    )?;
+    let (receipt, anchor) =
+        HubRefBatchArchiveRecordV1::decode_pinned_anchor(&bytes, trusted_keys, &genesis, digest)?;
+    // An independently pinned suffix anchor alone does not prove genesis.
+    receipt.verify(trusted_keys)?;
+    Ok((receipt, anchor))
+}
+
+/// Verifies one or more receipt candidates per sequence from genesis.
+///
+/// A crash between the archive write and its SQL acknowledgment can leave a
+/// second receipt if the retry signs with another key. Such copies are accepted
+/// only when each is authenticated at the same position and commits the same
+/// event. Any other extra candidate fails verification.
+async fn verify_receipt_inventory<S, C, D>(
     store: &S,
     checkpoint: HubRefStateCheckpointRecordV1,
-    verifying_key: &VerifyingKey,
-    receipt_digests: impl IntoIterator<Item = &'digest str>,
+    trusted_keys: &HubArchiveTrustedKeys,
+    receipt_digests: impl IntoIterator<Item = C>,
     mut replay: Option<&mut HubMetadataReplay>,
-) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError> {
+) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError>
+where
+    S: AsyncObjectStore,
+    C: AsRef<[D]>,
+    D: AsRef<str>,
+{
     let state = &checkpoint.state;
-    let mut digests = receipt_digests.into_iter();
+    let mut inventory = receipt_digests.into_iter();
     let mut previous = None;
     for sequence in 1..=state.archived_sequence {
-        let digest = digests.next().ok_or(HubRecoveryError::SequenceGap)?;
+        let candidates = inventory.next().ok_or(HubRecoveryError::SequenceGap)?;
+        let digests = candidates.as_ref();
         if sequence == state.archived_sequence
-            && Some(digest) != state.last_archived_receipt_digest.as_deref()
+            && !digests.iter().any(|digest| {
+                Some(digest.as_ref()) == state.last_archived_receipt_digest.as_deref()
+            })
         {
             return Err(HubRecoveryError::IntegrityMismatch);
         }
-        if !valid_receipt_digest(digest) {
-            return Err(HubRecoveryError::IntegrityMismatch);
-        }
-        let key =
-            hub_ref_archive_key(&state.deployment_id, &state.repository_id, sequence, digest)?;
-        let limit = replay
-            .as_ref()
-            .map_or(MAX_HUB_REF_ARCHIVE_RECORD_BYTES, |db| {
-                db.remaining.min(MAX_HUB_REF_ARCHIVE_RECORD_BYTES)
-            });
-        let bytes = read_bounded_archive_object(store, &key, digest, None, limit).await?;
-        if let Some(db) = replay.as_deref_mut() {
-            db.charge(bytes.len())?;
-        }
-        let (receipt, anchor) = if let Some(parent) = &previous {
-            HubRefBatchArchiveRecordV1::decode_with_previous(&bytes, verifying_key, parent)?
-        } else {
-            let genesis = HubRefBatchArchiveCheckpointPin::new(
-                state.deployment_id.clone(),
-                "shardline-hub",
-                state.deployment_id.clone(),
-                state.repository_id.clone(),
+        let mut accepted: Option<(HubRefBatchArchiveRecordV1, HubRefBatchArchiveAnchor)> = None;
+        for digest in digests {
+            let candidate = read_chained_receipt(
+                store,
+                state,
+                trusted_keys,
                 sequence,
-                digest,
-            )?;
-            let (receipt, anchor) = HubRefBatchArchiveRecordV1::decode_pinned_anchor(
-                &bytes,
-                verifying_key,
-                &genesis,
-                digest,
-            )?;
-            // An independently pinned suffix anchor alone does not prove genesis.
-            receipt.verify(verifying_key)?;
-            (receipt, anchor)
-        };
+                digest.as_ref(),
+                previous.as_ref(),
+                replay.as_deref_mut(),
+            )
+            .await?;
+            if accepted
+                .as_ref()
+                .is_some_and(|(receipt, _)| receipt.event != candidate.0.event)
+            {
+                return Err(HubRecoveryError::IntegrityMismatch);
+            }
+            accepted.get_or_insert(candidate);
+        }
+        let (receipt, anchor) = accepted.ok_or(HubRecoveryError::SequenceGap)?;
         if sequence == state.archived_sequence {
             verify_checkpoint_terminal_receipt_refs(state, &receipt)?;
         }
@@ -1151,7 +1209,7 @@ async fn verify_receipt_inventory<'digest, S: AsyncObjectStore>(
         }
         previous = Some(anchor);
     }
-    if digests.next().is_some() {
+    if inventory.next().is_some() {
         return Err(HubRecoveryError::SequenceGap);
     }
     Ok(checkpoint)
@@ -1160,7 +1218,7 @@ async fn verify_receipt_inventory<'digest, S: AsyncObjectStore>(
 async fn decode_hub_ref_state_checkpoint<S: AsyncObjectStore>(
     store: &S,
     pin: &HubRefStateCheckpointReadPin,
-    verifying_key: &VerifyingKey,
+    trusted_keys: &HubArchiveTrustedKeys,
 ) -> Result<HubRefStateCheckpointRecordV1, HubRecoveryError> {
     let bytes = read_verified_hub_archive_bytes(
         store,
@@ -1169,7 +1227,7 @@ async fn decode_hub_ref_state_checkpoint<S: AsyncObjectStore>(
         Some(pin.byte_length()),
     )
     .await?;
-    let record = HubRefStateCheckpointRecordV1::decode(&bytes, verifying_key)?;
+    let record = HubRefStateCheckpointRecordV1::decode(&bytes, trusted_keys)?;
     if record.state.deployment_id != pin.deployment_id()
         || record.state.repository_id != pin.repository_id()
         || record.state.committed_sequence != pin.archived_sequence()
@@ -1183,7 +1241,7 @@ async fn decode_hub_ref_state_checkpoint<S: AsyncObjectStore>(
 async fn read_previous_archive_anchor<S: AsyncObjectStore>(
     store: &S,
     item: &HubRecoveryOutboxItem,
-    verifying_key: &VerifyingKey,
+    trusted_keys: &HubArchiveTrustedKeys,
 ) -> Result<Option<HubRefBatchArchiveAnchor>, HubRecoveryError> {
     let Some(checksum) = item.previous_archive_digest_blake3.as_deref() else {
         return Ok(None);
@@ -1209,7 +1267,7 @@ async fn read_previous_archive_anchor<S: AsyncObjectStore>(
         checksum.to_owned(),
     )?;
     let (_record, anchor) =
-        HubRefBatchArchiveRecordV1::decode_pinned_anchor(&bytes, verifying_key, &pin, checksum)?;
+        HubRefBatchArchiveRecordV1::decode_pinned_anchor(&bytes, trusted_keys, &pin, checksum)?;
     Ok(Some(anchor))
 }
 
@@ -1223,8 +1281,7 @@ pub async fn archive_next_hub_ref_event<O, S>(
     outbox: &O,
     archive: &S,
     repository_id: &str,
-    signing_key: &SigningKey,
-    key_id: &str,
+    signer: &HubArchiveSigner,
 ) -> Result<Option<HubRecoveryArchiveObject>, HubRecoveryError>
 where
     O: HubRecoveryOutboxStore + ?Sized,
@@ -1234,16 +1291,11 @@ where
         return Ok(None);
     };
     item.verify_identity()?;
-    let verifying_key = VerifyingKey::from(signing_key);
-    let previous = read_previous_archive_anchor(archive, &item, &verifying_key).await?;
-    let object = put_hub_ref_archive_record_inner(
-        archive,
-        item.event.clone(),
-        signing_key,
-        key_id,
-        previous.as_ref(),
-    )
-    .await?;
+    let trusted_keys = signer.trusted_keys();
+    let previous = read_previous_archive_anchor(archive, &item, trusted_keys).await?;
+    let object =
+        put_hub_ref_archive_record_inner(archive, item.event.clone(), signer, previous.as_ref())
+            .await?;
     if object.event != item.event {
         return Err(HubRecoveryError::OutboxEventMismatch);
     }

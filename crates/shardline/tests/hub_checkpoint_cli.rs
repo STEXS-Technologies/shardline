@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::SigningKey;
 use shardline_index::hub::{HubRepoType, HubStore};
 use shardline_index::{
     HubRecoveryMode, HubRecoveryOutboxStore, HubRefStateCheckpointReadPin, LocalIndexStore,
@@ -108,7 +108,8 @@ async fn operator_cli_fails_offline_then_publishes_a_pinned_local_checkpoint() {
     let record = read_hub_ref_state_checkpoint(
         &S3ObjectStore::new(archive_config).unwrap(),
         &pin,
-        &VerifyingKey::from(&signing_key),
+        &shardline_reliability::HubArchiveTrustedKeys::new(KEY_ID, signing_key.verifying_key())
+            .unwrap(),
     )
     .await
     .unwrap();

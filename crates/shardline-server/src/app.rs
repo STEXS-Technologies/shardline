@@ -1173,11 +1173,16 @@ async fn build_hub_state(
                 )
                 .await
                 .map_err(hub_recovery_server_error)?;
+            // Operators record this value before rotating to a new key ID.
+            tracing::info!(
+                key_id = resources.signer.key_id(),
+                public_key = %hex::encode(resources.signer.signing_key().verifying_key().as_bytes()),
+                "Hub recovery archive signer is active"
+            );
             background.register(hub_recovery_worker::spawn(
                 recovery_outbox.clone(),
                 resources.archive.clone(),
-                resources.signing_key,
-                runtime.key_id.clone(),
+                resources.signer,
                 background.stopped_flag(),
             ));
             Some(shardline_hub_api::routes::HubArchiveContext {

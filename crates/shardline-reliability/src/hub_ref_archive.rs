@@ -4,13 +4,13 @@ mod chain;
 
 pub use chain::{HubRefBatchArchiveAnchor, HubRefBatchArchiveCheckpointPin};
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use statechronicle_domain_compat::{commit::Commit, intent::KeyId, signed::Signed};
 
 use crate::{
-    OperationIdentity, OperationKind, ReliabilityError, SnapshotEvidence, SnapshotEvidenceEvent,
-    build_reliability_merkle_commit_with_previous,
+    HubArchiveTrustedKeys, OperationIdentity, OperationKind, ReliabilityError, SnapshotEvidence,
+    SnapshotEvidenceEvent, build_reliability_merkle_commit_with_previous,
 };
 
 const HUB_REF_ARCHIVE_SCHEMA: u16 = 1;
@@ -368,14 +368,14 @@ impl HubRefBatchArchiveRecordV1 {
     /// # Errors
     /// Returns an error for unsupported format, invalid event data, a bad
     /// signature, or a signed body that does not match the batch event.
-    pub fn verify(&self, verifying_key: &VerifyingKey) -> Result<(), ReliabilityError> {
+    pub fn verify(&self, trusted_keys: &HubArchiveTrustedKeys) -> Result<(), ReliabilityError> {
         chain::validate_record_schema(self)?;
         chain::validate_event_domain(&self.event)?;
         let expected = build_reliability_merkle_commit_with_previous(&self.event, None)?;
         chain::verify_record_against(
             self,
             &expected,
-            verifying_key,
+            trusted_keys,
             "signed Hub archive commitment does not match its event",
         )
     }
@@ -387,9 +387,9 @@ impl HubRefBatchArchiveRecordV1 {
     /// larger than the archive record bound.
     pub fn canonical_bytes(
         &self,
-        verifying_key: &VerifyingKey,
+        trusted_keys: &HubArchiveTrustedKeys,
     ) -> Result<Vec<u8>, ReliabilityError> {
-        self.verify(verifying_key)?;
+        self.verify(trusted_keys)?;
         chain::encode_record(self)
     }
 
@@ -398,9 +398,12 @@ impl HubRefBatchArchiveRecordV1 {
     /// # Errors
     /// Returns an error for oversized, malformed, unknown-field, unsupported,
     /// invalid, or unauthenticated records.
-    pub fn decode(bytes: &[u8], verifying_key: &VerifyingKey) -> Result<Self, ReliabilityError> {
+    pub fn decode(
+        bytes: &[u8],
+        trusted_keys: &HubArchiveTrustedKeys,
+    ) -> Result<Self, ReliabilityError> {
         let record = chain::decode_record(bytes)?;
-        record.verify(verifying_key)?;
+        record.verify(trusted_keys)?;
         Ok(record)
     }
 }
@@ -426,7 +429,6 @@ fn sign_record(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use ed25519_dalek::VerifyingKey;
 
     fn snapshots() -> (HubRefBatchSnapshot, HubRefBatchSnapshot) {
         let before = HubRefBatchSnapshot::new(
@@ -477,9 +479,10 @@ mod tests {
         let signing_key = SigningKey::from_bytes(&[23; 32]);
         let key_id = KeyId::new("test-recovery-key".into()).unwrap();
         let record = HubRefBatchArchiveRecordV1::sign(event, &signing_key, key_id).unwrap();
-        let verifying_key = VerifyingKey::from(&signing_key);
-        let bytes = record.canonical_bytes(&verifying_key).unwrap();
-        let restored = HubRefBatchArchiveRecordV1::decode(&bytes, &verifying_key).unwrap();
+        let trusted_keys =
+            HubArchiveTrustedKeys::new("test-recovery-key", signing_key.verifying_key()).unwrap();
+        let bytes = record.canonical_bytes(&trusted_keys).unwrap();
+        let restored = HubRefBatchArchiveRecordV1::decode(&bytes, &trusted_keys).unwrap();
         assert_eq!(record, restored);
 
         let mut corrupted = record;
@@ -490,7 +493,7 @@ mod tests {
             .first_mut()
             .expect("the test fixture has a ref")
             .head_sha = Some("forged-head".into());
-        assert!(corrupted.verify(&verifying_key).is_err());
+        assert!(corrupted.verify(&trusted_keys).is_err());
     }
 
     #[test]

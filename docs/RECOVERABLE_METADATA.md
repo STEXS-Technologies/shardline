@@ -94,7 +94,10 @@ the SQL reliability journal externally durable, certify every writer, or
 establish an R1/R2 restore point. Signing keys must live outside the database
 being recovered. No secrets, raw credentials, or unfiltered customer metadata
 belong in archive records. Key rotation must retain verification material until
-all certificates using an old key have expired from retention.
+all certificates using an old key have expired from retention. See
+[Deployment](DEPLOYMENT.md#rotate-the-hub-recovery-signing-key) for the
+procedure. A record's key ID selects a trusted public key; the signature must
+still verify under that key. An unknown key ID fails verification.
 
 The archive backend must support immutable conditional writes (or a verified
 equivalent), bounded verified reads, deterministic inventory or a certified
@@ -229,8 +232,12 @@ Choose the verification scope explicitly.
 - `verify_hub_ref_checkpoint_archive` lists the repository receipt prefix,
   retaining at most the caller's `max_receipts` digests. Use a streaming
   listing adapter for large prefixes. Adapters using the default visitor may
-  buffer the listing. Duplicate candidates and missing sequences through the
-  pinned watermark fail verification. Later receipts do not advance the pin.
+  buffer the listing. Missing sequences through the pinned watermark fail
+  verification. A crash before the SQL acknowledgment followed by a retry
+  under another key leaves two receipts for one sequence. Both are accepted
+  only if each is authentic at that position and commits the same event; any
+  other extra candidate fails verification. Every candidate counts toward
+  `max_receipts`. Later receipts do not advance the pin.
 - `verify_hub_ref_checkpoint_history` accepts an ordered digest iterator when
   the inventory is maintained separately. It rejects incomplete, reordered
   and trailing entries. Both history readers verify object bytes, the genesis

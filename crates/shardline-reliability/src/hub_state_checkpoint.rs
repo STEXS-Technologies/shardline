@@ -4,13 +4,13 @@
 //! does not fabricate a before/after ref transition and does not prove that a
 //! signed checkpoint is the freshest available checkpoint.
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use statechronicle_domain_compat::{commit::Commit, intent::KeyId, signed::Signed};
 
 use crate::{
-    EvidenceEventMetadata, HubRefBatchHead, OperationIdentity, OperationKind, ReliabilityError,
-    build_reliability_merkle_commit,
+    EvidenceEventMetadata, HubArchiveTrustedKeys, HubRefBatchHead, OperationIdentity,
+    OperationKind, ReliabilityError, build_reliability_merkle_commit,
 };
 
 const HUB_REF_STATE_CHECKPOINT_SCHEMA: u16 = 1;
@@ -205,7 +205,7 @@ impl HubRefStateCheckpointRecordV1 {
     /// # Errors
     /// Returns an error for unsupported schema, invalid state, body mismatch,
     /// or signature failure.
-    pub fn verify(&self, verifying_key: &VerifyingKey) -> Result<(), ReliabilityError> {
+    pub fn verify(&self, trusted_keys: &HubArchiveTrustedKeys) -> Result<(), ReliabilityError> {
         if self.schema_version != HUB_REF_STATE_CHECKPOINT_SCHEMA {
             return Err(ReliabilityError::Merkle(
                 "unsupported Hub state checkpoint version".into(),
@@ -219,7 +219,7 @@ impl HubRefStateCheckpointRecordV1 {
                 "signed Hub state checkpoint does not match its state".into(),
             ));
         }
-        crate::compatibility::verify_commit_signature(&self.signed_commit, verifying_key)
+        trusted_keys.verify(&self.signed_commit)
     }
 
     /// Verifies the record and binds it to the caller's exact materialized state.
@@ -230,9 +230,9 @@ impl HubRefStateCheckpointRecordV1 {
     pub fn verify_for(
         &self,
         expected: &HubRefStateCheckpointV1,
-        verifying_key: &VerifyingKey,
+        trusted_keys: &HubArchiveTrustedKeys,
     ) -> Result<(), ReliabilityError> {
-        self.verify(verifying_key)?;
+        self.verify(trusted_keys)?;
         expected.validate()?;
         if &self.state == expected {
             Ok(())
@@ -248,9 +248,9 @@ impl HubRefStateCheckpointRecordV1 {
     /// or an oversized record.
     pub fn canonical_bytes(
         &self,
-        verifying_key: &VerifyingKey,
+        trusted_keys: &HubArchiveTrustedKeys,
     ) -> Result<Vec<u8>, ReliabilityError> {
-        self.verify(verifying_key)?;
+        self.verify(trusted_keys)?;
         let bytes = serde_json::to_vec(self)?;
         if bytes.len() > MAX_CHECKPOINT_RECORD_BYTES {
             return Err(ReliabilityError::Merkle(
@@ -265,14 +265,17 @@ impl HubRefStateCheckpointRecordV1 {
     /// # Errors
     /// Returns an error for oversized, malformed, unsupported, invalid, or
     /// unauthenticated records.
-    pub fn decode(bytes: &[u8], verifying_key: &VerifyingKey) -> Result<Self, ReliabilityError> {
+    pub fn decode(
+        bytes: &[u8],
+        trusted_keys: &HubArchiveTrustedKeys,
+    ) -> Result<Self, ReliabilityError> {
         if bytes.len() > MAX_CHECKPOINT_RECORD_BYTES {
             return Err(ReliabilityError::Merkle(
                 "Hub state checkpoint exceeds byte limit".into(),
             ));
         }
         let record: Self = serde_json::from_slice(bytes)?;
-        record.verify(verifying_key)?;
+        record.verify(trusted_keys)?;
         Ok(record)
     }
 }
@@ -357,24 +360,25 @@ mod tests {
     fn signed_state_checkpoint_round_trips_and_binds_the_exact_source() {
         let state = checkpoint();
         let signing_key = SigningKey::from_bytes(&[61; 32]);
-        let verifying_key = VerifyingKey::from(&signing_key);
+        let trusted_keys =
+            HubArchiveTrustedKeys::new("hub-state-test-key", signing_key.verifying_key()).unwrap();
         let record = HubRefStateCheckpointRecordV1::sign_with_key_id(
             state.clone(),
             &signing_key,
             "hub-state-test-key",
         )
         .unwrap();
-        let bytes = record.canonical_bytes(&verifying_key).unwrap();
-        let decoded = HubRefStateCheckpointRecordV1::decode(&bytes, &verifying_key).unwrap();
+        let bytes = record.canonical_bytes(&trusted_keys).unwrap();
+        let decoded = HubRefStateCheckpointRecordV1::decode(&bytes, &trusted_keys).unwrap();
         assert_eq!(decoded, record);
-        decoded.verify_for(&state, &verifying_key).unwrap();
+        decoded.verify_for(&state, &trusted_keys).unwrap();
 
         let mut stale = state;
         stale.archived_sequence = 1;
         stale.committed_sequence = 1;
         stale.last_archived_receipt_digest = Some("b".repeat(64));
         assert!(matches!(
-            decoded.verify_for(&stale, &verifying_key),
+            decoded.verify_for(&stale, &trusted_keys),
             Err(ReliabilityError::StateMismatch)
         ));
     }
@@ -391,7 +395,11 @@ mod tests {
         )
         .unwrap();
         record
-            .verify_for(&state, &VerifyingKey::from(&signing_key))
+            .verify_for(
+                &state,
+                &HubArchiveTrustedKeys::new("hub-state-test-key", signing_key.verifying_key())
+                    .unwrap(),
+            )
             .unwrap();
     }
 
@@ -449,7 +457,8 @@ mod tests {
     #[test]
     fn verification_rejects_tampered_domain_or_state() {
         let signing_key = SigningKey::from_bytes(&[63; 32]);
-        let verifying_key = VerifyingKey::from(&signing_key);
+        let trusted_keys =
+            HubArchiveTrustedKeys::new("hub-state-test-key", signing_key.verifying_key()).unwrap();
         let mut domain_tampered = HubRefStateCheckpointRecordV1::sign_with_key_id(
             checkpoint(),
             &signing_key,
@@ -457,7 +466,7 @@ mod tests {
         )
         .unwrap();
         domain_tampered.state.deployment_id = "deployment-b".into();
-        assert!(domain_tampered.verify(&verifying_key).is_err());
+        assert!(domain_tampered.verify(&trusted_keys).is_err());
 
         let mut state_tampered = HubRefStateCheckpointRecordV1::sign_with_key_id(
             checkpoint(),
@@ -471,10 +480,16 @@ mod tests {
             .first_mut()
             .expect("the test fixture has a ref")
             .head_sha = Some("forged-revision".into());
-        assert!(state_tampered.verify(&verifying_key).is_err());
+        assert!(state_tampered.verify(&trusted_keys).is_err());
         assert!(
             state_tampered
-                .verify(&VerifyingKey::from(&SigningKey::from_bytes(&[64; 32])))
+                .verify(
+                    &HubArchiveTrustedKeys::new(
+                        "hub-state-test-key",
+                        SigningKey::from_bytes(&[64; 32]).verifying_key()
+                    )
+                    .unwrap()
+                )
                 .is_err()
         );
     }

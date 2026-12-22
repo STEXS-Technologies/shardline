@@ -40,6 +40,8 @@ pub struct HubRecoverySection {
     /// Path to the external Ed25519 recovery signing key. Key material is not
     /// accepted inline in TOML or as an environment value.
     pub signing_key_path: Option<String>,
+    /// Hex-encoded Ed25519 public keys of other accepted signers, by key ID.
+    pub trusted_keys: Option<std::collections::BTreeMap<String, String>>,
     /// The archive target uses the same typed adapter schema as payload storage.
     pub archive: Option<StorageSection>,
 }
