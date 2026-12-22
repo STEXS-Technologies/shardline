@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 setTimeout(() => {
-  console.error(`official JavaScript delta workflow exceeded 120 seconds; stage=${stage}; last HTTP=${lastHttp}`);
+  console.error(`official JavaScript delta workflow exceeded 120 seconds; stage=${stage}; last HTTP=${lastHttp}; pending HTTP=${[...pendingHttp.values()].join(",") || "none"}`);
   process.exit(124);
 }, 120_000).unref();
 
@@ -18,6 +18,8 @@ let tokenRefreshes = 0;
 let initialXorbBytes = 0;
 let deltaXorbBytes = 0;
 let lastHttp = "none";
+const pendingHttp = new Map();
+let nextHttp = 0;
 let stage = "setup";
 globalThis.fetch = async (input, init) => {
   const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
@@ -30,7 +32,9 @@ globalThis.fetch = async (input, init) => {
     if (stage === "initial native upload") initialXorbBytes += bytes;
     if (stage === "delta edit") deltaXorbBytes += bytes;
   }
-  const response = await nativeFetch(input, init);
+  const request = nextHttp++;
+  pendingHttp.set(request, url.pathname);
+  const response = await nativeFetch(input, init).finally(() => pendingHttp.delete(request));
   lastHttp = `${url.pathname}:${response.status}`;
   if (process.env.SHARDLINE_TRACE_JS_HTTP === "1") console.error(`response ${lastHttp}`);
   if (process.env.SHARDLINE_TRACE_JS_HTTP === "1" && response.status >= 500) {

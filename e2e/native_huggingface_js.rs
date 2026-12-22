@@ -1,6 +1,10 @@
 use super::*;
 use std::time::Duration;
 
+/// The client script reports the stage it stalled in after 120 seconds. This
+/// outer deadline must stay longer, or it kills the script before it reports.
+const CLIENT_DEADLINE: Duration = Duration::from_secs(150);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires Node and SHARDLINE_HF_JS_ROOT with @huggingface/hub 2.17.1"]
 async fn official_huggingface_js_edits_use_native_delta() {
@@ -75,12 +79,14 @@ fn exercise_at(runtime: &HubRuntime, endpoint: &str) {
                     "SHARDLINE_TOKEN",
                     shardline_protocol::format_hub_token(token).unwrap(),
                 ),
-            Duration::from_secs(120),
+            CLIENT_DEADLINE,
         )
         .expect("pinned official JavaScript client must finish within its deadline");
         assert!(
             output.status.success(),
-            "official JavaScript delta workflow failed for {repo_type}"
+            "official JavaScript delta workflow failed for {repo_type}: {}",
+            // The script prints URL paths only, never credentials, queries or headers.
+            String::from_utf8_lossy(&output.stderr)
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
         let verified = stdout
