@@ -1,6 +1,5 @@
 use std::str::FromStr;
-use std::sync::LazyLock;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use axum::{
     Json,
@@ -42,92 +41,122 @@ fn public_webhook_dns_addresses(
     Ok(addresses)
 }
 
-/// Delivers webhook events to registered URLs.
-///
-/// This fires in the background after a commit. Failures are logged but do not
-/// block the commit response.
-pub(crate) async fn deliver_webhook_events(
-    state: &HubState,
-    repo_id: &str,
-    event: &str,
-    revision: &str,
-) {
-    static WEBHOOK_DELIVERY_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(16));
+/// Deliveries in flight across every repository.
+static WEBHOOK_DELIVERIES: Semaphore = Semaphore::const_new(16);
 
-    let client = match &state.http_client {
-        Some(client) => client,
-        None => return,
+/// Publications whose deliveries are waiting for or using a delivery slot.
+/// Bounds what stalled receivers can make this process retain.
+static WEBHOOK_PUBLICATIONS: Semaphore = Semaphore::const_new(256);
+
+/// Notifies a repository's webhooks about newly published revisions.
+///
+/// Call this after the revisions are durable. Hooks are loaded, and legacy
+/// secrets upgraded, before this returns, so no storage write outlives the
+/// request. Delivery then runs in the background and is best effort: failures
+/// are logged, and slow receivers never delay the publication's response.
+pub(crate) fn notify_webhooks(state: &HubState, repo_id: &str, event: &str, revisions: &[&str]) {
+    let Some(client) = &state.http_client else {
+        return;
     };
+    if revisions.is_empty() {
+        return;
+    }
     let webhooks = match state.store.webhooks_for_event(repo_id, event) {
-        Ok(w) => w,
+        Ok(webhooks) => webhooks,
         Err(e) => {
             tracing::warn!("failed to load webhooks for {repo_id}: {e}");
             return;
         }
     };
-    if webhooks.is_empty() {
+    let mut targets = Vec::with_capacity(webhooks.len());
+    for webhook in webhooks {
+        // Resolve the plaintext signing secret, decrypting at-rest ciphertext
+        // and lazily upgrading legacy plaintext rows when a key is configured.
+        match resolve_webhook_secret(state, &webhook) {
+            Ok(secret) => targets.push((webhook.url, secret)),
+            Err(e) => {
+                let url_for_log = sanitize_log_url(&webhook.url);
+                tracing::warn!("failed to resolve secret for webhook {url_for_log}: {e}");
+            }
+        }
+    }
+    if targets.is_empty() {
         return;
     }
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let payload = crate::models::WebhookEventPayload {
-        event: event.to_owned(),
-        repository: repo_id.to_owned(),
-        revision: revision.to_owned(),
-        timestamp,
-        data: serde_json::json!({}),
-    };
-    let body = match serde_json::to_vec(&payload) {
-        Ok(b) => bytes::Bytes::from(b),
-        Err(e) => {
-            tracing::warn!("failed to serialize webhook payload: {e}");
-            return;
+    let mut bodies = Vec::with_capacity(revisions.len());
+    for revision in revisions {
+        let payload = crate::models::WebhookEventPayload {
+            event: event.to_owned(),
+            repository: repo_id.to_owned(),
+            revision: (*revision).to_owned(),
+            timestamp,
+            data: serde_json::json!({}),
+        };
+        match serde_json::to_vec(&payload) {
+            Ok(body) => bodies.push(bytes::Bytes::from(body)),
+            Err(e) => tracing::warn!("failed to serialize webhook payload: {e}"),
         }
-    };
-    for webhook in webhooks {
-        let url_for_log = sanitize_log_url(&webhook.url);
-        // Resolve the plaintext signing secret, decrypting at-rest ciphertext
-        // and lazily upgrading legacy plaintext rows when a key is configured.
-        let secret = match resolve_webhook_secret(state, &webhook) {
-            Ok(secret) => secret,
-            Err(e) => {
-                tracing::warn!("failed to resolve secret for webhook {url_for_log}: {e}");
-                continue;
-            }
-        };
-        let Ok(permit) = WEBHOOK_DELIVERY_SEMAPHORE.acquire().await else {
-            tracing::warn!("webhook delivery semaphore closed");
-            return;
-        };
-        let url = webhook.url;
-        let body = body.clone();
-        let client = client.clone();
-        // Spawn a delivery task and a separate monitoring task that holds the
-        // semaphore permit and logs panics. If the delivery task panics, tokio
-        // catches it and the JoinHandle returns Err, which we log here.
-        let delivery_handle = tokio::spawn(async move {
-            deliver_one_webhook(
-                &client,
-                &url,
-                body,
-                secret.as_ref().map(SecretString::expose_secret),
-            )
-            .await
-        });
-        tokio::spawn(async move {
-            let _permit = permit;
-            match delivery_handle.await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    tracing::warn!("webhook delivery to {url_for_log} failed: {e}");
-                }
-                Err(panic) => {
-                    tracing::error!("webhook delivery to {url_for_log} panicked: {panic:?}");
-                }
-            }
-        });
     }
+    let Ok(publication) = WEBHOOK_PUBLICATIONS.try_acquire() else {
+        tracing::warn!("webhook backlog is full; dropping {event} deliveries for {repo_id}");
+        return;
+    };
+    let client = client.clone();
+    // One task queues a publication's deliveries one slot at a time, so a large
+    // push takes turns with other repositories instead of crowding them out.
+    tokio::spawn(async move {
+        let _publication = publication;
+        for body in bodies {
+            for (url, secret) in &targets {
+                let Ok(slot) = WEBHOOK_DELIVERIES.acquire().await else {
+                    tracing::warn!("webhook delivery semaphore closed");
+                    return;
+                };
+                spawn_webhook_delivery(
+                    slot,
+                    client.clone(),
+                    url.clone(),
+                    body.clone(),
+                    secret.clone(),
+                );
+            }
+        }
+    });
+}
+
+/// Sends one delivery, holding its slot until the receiver answers.
+///
+/// A second task observes the first, so a panic is logged and frees the slot.
+fn spawn_webhook_delivery(
+    slot: SemaphorePermit<'static>,
+    client: reqwest::Client,
+    url: String,
+    body: bytes::Bytes,
+    secret: Option<SecretString>,
+) {
+    let url_for_log = sanitize_log_url(&url);
+    let delivery = tokio::spawn(async move {
+        deliver_one_webhook(
+            &client,
+            &url,
+            body,
+            secret.as_ref().map(SecretString::expose_secret),
+        )
+        .await
+    });
+    tokio::spawn(async move {
+        let _slot = slot;
+        match delivery.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!("webhook delivery to {url_for_log} failed: {e}"),
+            Err(panic) => {
+                tracing::error!("webhook delivery to {url_for_log} panicked: {panic:?}");
+            }
+        }
+    });
 }
 
 /// Resolves the plaintext signing secret for a webhook at delivery time.
@@ -280,12 +309,11 @@ const MAX_WEBHOOK_EVENTS: usize = 50;
 
 /// Maximum number of webhooks per repository.
 ///
-/// Bounds the per-repo fan-out of [`deliver_webhook_events`]: without a cap, a
+/// Bounds the per-repo fan-out of [`notify_webhooks`]: without a cap, a
 /// Write-scoped caller could register an unbounded number of webhooks to a slow
-/// endpoint and, on every commit, spawn one delivery task per webhook — each
-/// holding one permit of the process-global `WEBHOOK_DELIVERY_SEMAPHORE` (16
-/// total) for up to the client timeout — starving every other tenant's webhook
-/// deliveries and driving unbounded task/memory growth.
+/// endpoint and, on every commit, queue one delivery per webhook — each holding
+/// one of the process-global [`WEBHOOK_DELIVERIES`] slots for up to the client
+/// timeout — starving every other tenant's webhook deliveries.
 const MAX_WEBHOOKS_PER_REPO: usize = 50;
 
 /// Validates a webhook URL to prevent SSRF attacks.
@@ -491,6 +519,7 @@ pub(crate) async fn webhook_delete(
 
 #[cfg(test)]
 mod tests {
+    mod delivery;
     mod tls;
     use super::*;
     use crate::routes::test_repo;

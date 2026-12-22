@@ -17,7 +17,7 @@ use super::ref_advertisement::{authorize_write_with_context, resolve_repo_id};
 use super::tree_walk::{parse_commit_object, walk_git_tree};
 use crate::{
     error::HubApiError,
-    routes::{HubState, lfs_object_key, require_repository_binding},
+    routes::{HubState, lfs_object_key, notify_webhooks, require_repository_binding},
 };
 use shardline_index::HubRefBatchManifestReferenceV1;
 use shardline_index::hub::{
@@ -351,6 +351,20 @@ pub async fn receive_pack(
             }
         }
     }
+
+    // Deletions and unchanged refs publish no revision. Refs sharing one new
+    // head are one event, because the payload identifies only the revision.
+    let mut announced = std::collections::HashSet::new();
+    let published: Vec<&str> = updates
+        .iter()
+        .zip(&results)
+        .filter(|((old_sha, new_sha, _), (_, ok, _))| {
+            *ok && old_sha != new_sha && new_sha != "0000000000000000000000000000000000000000"
+        })
+        .map(|((_, new_sha, _), _)| new_sha.as_str())
+        .filter(|sha| announced.insert(*sha))
+        .collect();
+    notify_webhooks(&state, &repo_id, "push", &published);
 
     build_report_response(&results, true, sideband)
 }

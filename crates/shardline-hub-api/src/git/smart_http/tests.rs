@@ -453,7 +453,7 @@ fn walk_git_tree_exceeds_max_depth() {
 // --- collect_refs dedup/HEAD logic tests ---
 
 /// Helper to create a temporary HubState backed by SQLite.
-pub(super) fn make_hub_state() -> (tempfile::TempDir, HubState) {
+pub(crate) fn make_hub_state() -> (tempfile::TempDir, HubState) {
     use shardline_index::LocalIndexStore;
     use shardline_index::hub::BoxedHubStore;
 

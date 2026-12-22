@@ -10,7 +10,7 @@ use crate::{commit::ParsedCommit, error::HubApiError, models::*};
 use shardline_index::hub::{HubFileEntry, HubRefUpdateOutcome, canonical_ref_name};
 use shardline_server_core::AuthorizedRepository;
 
-use super::{HubRepository, HubState, deliver_webhook_events, lfs_object_key};
+use super::{HubRepository, HubState, lfs_object_key, notify_webhooks};
 
 mod publication;
 mod stream;
@@ -346,8 +346,7 @@ async fn try_apply_commit_to_ref(
         }
     }
 
-    // Fire webhook deliveries in the background (non-blocking).
-    deliver_webhook_events(state, repo_id, "push", &commit_sha).await;
+    notify_webhooks(state, repo_id, "push", &[&commit_sha]);
 
     let public_sha = prepared.public_id;
     Ok(Some(Json(CommitResponse {

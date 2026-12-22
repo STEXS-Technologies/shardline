@@ -25,7 +25,7 @@ pub mod upload_pack;
 #[cfg(test)]
 mod scope_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use ancestry::{is_ancestor, reachable_commits};
 pub use error::SmartHttpError;

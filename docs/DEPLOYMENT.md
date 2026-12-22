@@ -859,6 +859,12 @@ GET    /api/{type}/{ns}/{repo}/webhooks              — list webhooks
 DELETE /api/{type}/{ns}/{repo}/webhooks/{id}         — delete a webhook
 ```
 
+Shardline sends the `push` webhook event for each revision published by a Hub
+commit or a `git push`. Several refs pushed at one new commit are one event.
+Deleting a ref, or creating a branch or tag through the Hub API, sends nothing.
+Delivery is best effort: it does not delay the publication, is not retried, and
+is dropped with a warning when stalled receivers have filled the backlog.
+
 ### Git Smart HTTP Endpoints
 
 Direct `git clone` and `git push` via the Git Smart HTTP protocol:
