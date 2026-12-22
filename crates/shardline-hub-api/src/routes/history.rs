@@ -68,6 +68,8 @@ pub(crate) async fn repo_commits(
             .to_string();
         let message = revision.message.as_deref().unwrap_or_default();
         let (title, description) = message.split_once('\n').unwrap_or((message, ""));
+        // Git separates the summary from the description with a blank line.
+        let description = description.strip_prefix('\n').unwrap_or(description);
         result.push(serde_json::json!({
             "id": crate::git::smart_http::public_commit_id(&state, &repo_id, &sha, _repo.capability()).await?,
             // Legacy Hub metadata has no author field. Preserve unknown
@@ -123,6 +125,55 @@ pub(crate) async fn repo_commits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `HfApi.create_commit` always sends both fields, and `list_repo_commits`
+    /// reads them back as `title` and `message`.
+    #[tokio::test]
+    async fn commit_description_is_returned_by_history() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+
+        let (_root, state) = crate::routes::tests::make_test_state();
+        state
+            .store
+            .create_repo(
+                shardline_index::hub::HubRepoType::Model,
+                "alice/history",
+                false,
+            )
+            .unwrap();
+        let app = crate::routes::router::router(false).with_state(state);
+        let commit = concat!(
+            r#"{"key":"header","value":{"summary":"title","description":"first\n\nsecond"}}"#,
+            "\n",
+            r#"{"key":"file","value":{"path":"a.txt","content":"eA==","encoding":"base64"}}"#,
+        );
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/models/alice/history/commit/main")
+                    .header("content-type", "application/x-ndjson")
+                    .body(Body::from(commit))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let response = app
+            .oneshot(
+                Request::get("/api/models/alice/history/commits/main?limit=1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let history: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(history[0]["title"], "title");
+        assert_eq!(history[0]["message"], "first\n\nsecond");
+    }
 
     #[tokio::test]
     async fn corrupt_history_never_returns_a_successful_page_or_continuation() {

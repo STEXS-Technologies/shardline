@@ -112,7 +112,9 @@ pub struct ParsedCommit {
 /// format used by `huggingface_hub`'s commit API.
 ///
 /// Expected lines:
-/// - `{"header":{"message":"...","parentCommit":"..."}}` (or `"summary"` instead of `"message"`)
+/// - `{"header":{"message":"...","description":"...","parentCommit":"..."}}` (or `"summary"` instead of
+///   `"message"`). A description is appended to the message after a blank line, cut to
+///   [`MAX_COMMIT_MSG_LEN`] bytes in total.
 /// - `{"file":{"path":"...","content":"<base64>"}}`
 /// - `{"lfsFile":{"path":"...","oid":"...","size":123}}`
 /// - `{"deletedEntry":{"path":"..."}}`
@@ -169,6 +171,7 @@ pub(crate) fn parse_ndjson_commit_stream<S: AsRef<str>>(
     mut emit: impl FnMut(CommitInstruction) -> Result<(), HubApiError>,
 ) -> Result<ParsedCommit, HubApiError> {
     let mut message = String::new();
+    let mut description = String::new();
     let mut parent_commit = None;
     let mut instruction_count = 0;
 
@@ -204,6 +207,9 @@ pub(crate) fn parse_ndjson_commit_stream<S: AsRef<str>>(
                 .and_then(|v| v.as_str())
             {
                 message = msg.to_owned();
+            }
+            if let Some(text) = header.get("description").and_then(|v| v.as_str()) {
+                description = text.trim().to_owned();
             }
             if let Some(parent) = header.get("parentCommit").and_then(|v| v.as_str())
                 && !parent.is_empty()
@@ -329,6 +335,16 @@ pub(crate) fn parse_ndjson_commit_stream<S: AsRef<str>>(
         )));
     }
 
+    // Git's layout: a summary, a blank line, then the description. Like pushed
+    // messages, an oversized description is cut rather than failing the commit.
+    let available = MAX_COMMIT_MSG_LEN.saturating_sub(message.len().saturating_add(2));
+    let kept = description.floor_char_boundary(available);
+    description.truncate(kept);
+    if !description.is_empty() {
+        message.push_str("\n\n");
+        message.push_str(&description);
+    }
+
     Ok(ParsedCommit {
         message,
         parent_commit,
@@ -418,6 +434,23 @@ mod tests {
             }
             other => panic!("expected InlineFile, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn oversized_description_is_cut_at_a_character_without_failing_the_commit() {
+        let parse = |summary: &str, description: &str| {
+            let header = serde_json::json!({
+                "key": "header", "value": {"summary": summary, "description": description},
+            });
+            parse_ndjson_commit(&header.to_string()).unwrap().message
+        };
+        let message = parse("title", &"中".repeat(MAX_COMMIT_MSG_LEN));
+        assert!(message.starts_with("title\n\n中"));
+        assert!((MAX_COMMIT_MSG_LEN - 2..=MAX_COMMIT_MSG_LEN).contains(&message.len()));
+
+        let summary = "a".repeat(MAX_COMMIT_MSG_LEN - 1);
+        assert_eq!(parse(&summary, "no room"), summary);
+        assert_eq!(parse("title", " \n"), "title");
     }
 
     #[test]
