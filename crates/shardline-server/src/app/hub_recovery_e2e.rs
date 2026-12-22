@@ -160,7 +160,8 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
         b"first bytes",
     )
     .await;
-    let first_event = wait_for_archived_event(&pool, REPOSITORY, 1).await;
+    // Sequence one records the repository's creation.
+    let first_event = wait_for_archived_event(&pool, REPOSITORY, 2).await;
     let first_manifest = verify_manifest_reference(&archive_store, &first_event.event).await;
     assert_eq!(first_manifest.deployment_id, DEPLOYMENT_ID);
     assert_eq!(first_manifest.revision.sha, first["commit_id"]);
@@ -179,7 +180,7 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
         b"second bytes",
     )
     .await;
-    let second_event = wait_for_archived_event(&pool, REPOSITORY, 2).await;
+    let second_event = wait_for_archived_event(&pool, REPOSITORY, 3).await;
     let second_manifest = verify_manifest_reference(&archive_store, &second_event.event).await;
     assert_eq!(second_manifest.revision.sha, second["commit_id"]);
     assert_eq!(second_manifest.files.len(), 2);
@@ -190,7 +191,7 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
         first_state["provider_id"].as_str().unwrap(),
         first_state["tenant_id"].as_str().unwrap(),
         first_state["repository_id"].as_str().unwrap(),
-        1,
+        2,
         first_event.digest.clone(),
     )
     .unwrap();
@@ -198,7 +199,7 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
     let trusted_keys =
         shardline_reliability::HubArchiveTrustedKeys::new(KEY_ID, signing_key.verifying_key())
             .unwrap();
-    let first_bytes = read_receipt_bytes(&archive_store, 1, &first_event.digest);
+    let first_bytes = read_receipt_bytes(&archive_store, 2, &first_event.digest);
     let (_first_record, anchor) = HubRefBatchArchiveRecordV1::decode_pinned_anchor(
         &first_bytes,
         &trusted_keys,
@@ -207,12 +208,12 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
     )
     .unwrap();
 
-    let second_bytes = read_receipt_bytes(&archive_store, 2, &second_event.digest);
+    let second_bytes = read_receipt_bytes(&archive_store, 3, &second_event.digest);
     let (second_record, next_anchor) =
         HubRefBatchArchiveRecordV1::decode_with_previous(&second_bytes, &trusted_keys, &anchor)
             .unwrap();
-    assert_eq!(second_record.event.sequence, 2);
-    assert_eq!(next_anchor.sequence(), 2);
+    assert_eq!(second_record.event.sequence, 3);
+    assert_eq!(next_anchor.sequence(), 3);
     assert_eq!(
         second_event.event["after"]["manifest_refs"][0]["revision_sha"],
         second["commit_id"]
@@ -222,7 +223,7 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
     let checkpoint = crate::create_hub_ref_state_checkpoint(&config(), REPOSITORY)
         .await
         .unwrap();
-    assert_eq!(checkpoint.read_pin().archived_sequence(), 2);
+    assert_eq!(checkpoint.read_pin().archived_sequence(), 3);
     let retained_pin = checkpoint.read_pin().clone();
     let expected_state = checkpoint.state().clone();
     drop(checkpoint);
@@ -240,13 +241,13 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
         &reader,
         &retained_pin,
         &trusted_keys,
-        2,
+        3,
     )
     .await
     .unwrap();
     assert_eq!(verified.state, expected_state);
     let replay =
-        shardline_index::replay_hub_metadata(&reader, &retained_pin, &trusted_keys, 2, 1024 * 1024)
+        shardline_index::replay_hub_metadata(&reader, &retained_pin, &trusted_keys, 3, 1024 * 1024)
             .await
             .unwrap();
     // Discover both revisions from the restored head and parent link. No
@@ -291,7 +292,7 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
         }
     }
     assert!(matches!(
-        shardline_index::replay_hub_metadata(&reader, &retained_pin, &trusted_keys, 2, 1).await,
+        shardline_index::replay_hub_metadata(&reader, &retained_pin, &trusted_keys, 3, 1).await,
         Err(shardline_index::HubRecoveryError::RecordTooLarge)
     ));
     // Losing an earlier tree must fail verification even with intact receipts.
@@ -304,7 +305,7 @@ async fn postgres_minio_shadow_ndjson_receipts_survive_router_restart() {
             &reader,
             &retained_pin,
             &trusted_keys,
-            2
+            3
         )
         .await,
         Err(shardline_index::HubRecoveryError::MissingObject)

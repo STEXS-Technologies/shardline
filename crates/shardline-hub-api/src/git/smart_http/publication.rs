@@ -196,10 +196,6 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let local_store = LocalIndexStore::new(root.path().to_path_buf()).unwrap();
-        local_store
-            .set_hub_recovery_mode(HubRecoveryMode::Shadow, Some("deployment-test"))
-            .await
-            .unwrap();
         let object_store =
             shardline_server_core::ServerObjectStore::local(root.path().join("lfs")).unwrap();
         let mut state = HubState {
@@ -216,6 +212,10 @@ mod tests {
         state
             .store
             .create_repo(HubRepoType::Model, repo, false)
+            .unwrap();
+        local_store
+            .set_hub_recovery_mode(HubRecoveryMode::Shadow, Some("deployment-test"))
+            .await
             .unwrap();
         let parent = state.store.resolve_revision(repo, "main").unwrap().unwrap();
         let archive_store =

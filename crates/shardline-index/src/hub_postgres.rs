@@ -20,6 +20,7 @@ use crate::{
         HubTreePageOptions, HubWebhook, HubWebhookCreateOutcome, canonical_ref_name,
         hub_tree_requires_recovery,
     },
+    hub_recovery::{MAX_DELETED_REFS_PER_EVENT, recorded_ref_change},
     postgres::{
         PostgresIndexStore, PostgresMetadataStoreError, i64_to_u64,
         load_postgres_latest_evidence_heads, load_postgres_snapshot_evidence_for, u64_to_i64,
@@ -870,6 +871,7 @@ impl HubStore for PostgresIndexStore {
                     .bind(&repo_id)
                     .fetch_all(&mut *tx)
                     .await?;
+            let mut deleted = Vec::with_capacity(ref_names.len());
             for ref_name in ref_names {
                 let current_sha: String = sqlx::query_scalar(
                     "SELECT sha FROM shardline_hub_refs
@@ -881,6 +883,11 @@ impl HubStore for PostgresIndexStore {
                 .await?;
                 let before = HubRefSnapshot::new(&repo_id, &ref_name, Some(current_sha.clone()))?;
                 let after = HubRefSnapshot::new(&repo_id, &ref_name, None)?;
+                deleted.extend(recorded_ref_change(
+                    &ref_name,
+                    Some(current_sha.clone()),
+                    None,
+                ));
                 let evidence = verify_and_append_snapshot_transition(
                     current_hub_ref_evidence(&mut tx, &repo_id, &ref_name, Some(current_sha))
                         .await?,
@@ -894,6 +901,10 @@ impl HubStore for PostgresIndexStore {
                     .bind(&ref_name)
                     .execute(&mut *tx)
                     .await?;
+            }
+
+            for refs in deleted.chunks(MAX_DELETED_REFS_PER_EVENT) {
+                recovery_outbox::append_ref_batch(&mut tx, &repo_id, refs, &[]).await?;
             }
 
             // Delete file entries for all revisions in this repo
@@ -1282,6 +1293,8 @@ impl PostgresIndexStore {
 
             let before = HubRefSnapshot::new(&repo_id, &ref_name, current_ref.clone())?;
             let after = HubRefSnapshot::new(&repo_id, &ref_name, Some(new_sha.clone()))?;
+            let recorded =
+                recorded_ref_change(&ref_name, current_ref.clone(), Some(new_sha.clone()));
             let evidence = verify_and_append_snapshot_transition(
                 current_hub_ref_evidence(&mut tx, &repo_id, &ref_name, current_ref).await?,
                 before,
@@ -1292,12 +1305,7 @@ impl PostgresIndexStore {
             recovery_outbox::append_ref_batch(
                 &mut tx,
                 &repo_id,
-                &[HubRefChange {
-                    ref_name: ref_name.clone(),
-                    expected_sha: parent_sha.clone(),
-                    new_sha: Some(new_sha.clone()),
-                    message: message.clone(),
-                }],
+                recorded.as_slice(),
                 &manifest_refs,
             )
             .await?;
@@ -1393,6 +1401,19 @@ mod tests {
             store.delete_repo(repo).unwrap();
         }
         assert!(store.get_repo(repo).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hub_shadow_records_the_complete_ref_lifecycle() {
+        if std::env::var_os("DATABASE_URL").is_none() {
+            eprintln!("skipping Postgres recovery lifecycle test: no DATABASE_URL");
+            return;
+        }
+        let pool = connect_postgres()
+            .await
+            .expect("configured PostgreSQL fixture must connect");
+        let store = make_store(pool);
+        crate::hub_recovery::lifecycle_tests::contract(&store).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

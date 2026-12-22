@@ -111,8 +111,12 @@ protect against simultaneous loss of both stores.
 
 Sequence and receipt identity are scoped to an authority domain. Initial
 integration begins with Hub repository ref batches: all ref changes in one
-SQL transaction share one sequence and operation identity. OCI tags, repository
-creation/deletion, S3 listing state, LFS locks, Bazel metadata, provider policy,
+SQL transaction share one sequence and operation identity. Repository creation and
+deletion record their ref transitions, so a name that is deleted and reused
+keeps one continuous history. Deleting a repository with more than 1,000 refs
+uses several consecutive events in the same transaction. Each event states the
+ref's actual prior head, which is absent for a new branch. OCI tags, repository
+metadata such as type and visibility, S3 listing state, LFS locks, Bazel metadata, provider policy,
 retention, quarantine, and GC outcomes are separate writer paths. Until each
 relevant path writes and has passed restore verification, it remains listed as
 uncovered.

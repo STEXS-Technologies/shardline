@@ -50,6 +50,9 @@ pub(super) fn create(
             verify_and_append_snapshot_transition(history, absent, created)?.0
         };
         persist_hub_ref_evidence(&mut tx, &evidence).await?;
+        let recorded =
+            crate::hub_recovery::recorded_ref_change("main", None, Some(initial_sha.to_owned()));
+        super::recovery_outbox::append_ref_batch(&mut tx, name, recorded.as_slice(), &[]).await?;
         tx.commit().await?;
         Ok(HubRepo {
             repo_id: name.to_owned(),

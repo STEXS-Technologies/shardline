@@ -49,6 +49,9 @@ pub(super) fn create(
         for event in evidence.events() {
             persist_reliability_event(&tx, event)?;
         }
+        let recorded =
+            crate::hub_recovery::recorded_ref_change("main", None, Some(initial_sha.to_owned()));
+        super::recovery_outbox::append_ref_batch(&tx, name, recorded.as_slice(), &[])?;
         tx.commit()?;
         Ok(())
     })?;

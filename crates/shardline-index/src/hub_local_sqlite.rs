@@ -18,6 +18,7 @@ use crate::{
         HubTreePageOptions, HubWebhook, HubWebhookCreateOutcome, canonical_ref_name,
         hub_tree_requires_recovery,
     },
+    hub_recovery::{MAX_DELETED_REFS_PER_EVENT, recorded_ref_change},
     local_sqlite::{
         LocalIndexStore, LocalIndexStoreError, current_hub_ref_evidence, hub_ref_snapshot,
         i64_to_u64, persist_reliability_event, retry_sqlite_busy, u64_to_i64,
@@ -757,14 +758,18 @@ impl HubStore for LocalIndexStore {
         retry_sqlite_busy(|| {
             let mut conn = open_hub_connection(&root)?;
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let ref_names = {
+            let refs = {
                 let mut statement =
-                    tx.prepare("SELECT ref_name FROM shardline_hub_refs WHERE repo_id = ?1")?;
+                    tx.prepare("SELECT ref_name, sha FROM shardline_hub_refs WHERE repo_id = ?1")?;
                 statement
-                    .query_map(params![repo_id], |row| row.get::<_, String>(0))?
+                    .query_map(params![repo_id], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
                     .collect::<Result<Vec<_>, _>>()?
             };
-            for ref_name in ref_names {
+            let mut deleted = Vec::with_capacity(refs.len());
+            for (ref_name, sha) in refs {
+                deleted.extend(recorded_ref_change(&ref_name, Some(sha), None));
                 let operation = hub_ref_snapshot(&repo_id, &ref_name, None)?
                     .evidence_operation()
                     .map_err(|error| rusqlite::Error::InvalidParameterName(error.to_string()))?;
@@ -773,6 +778,9 @@ impl HubStore for LocalIndexStore {
                      WHERE operation_kind = 'MetadataCommit' AND operation_id = ?1",
                     params![operation.operation_id],
                 )?;
+            }
+            for batch in deleted.chunks(MAX_DELETED_REFS_PER_EVENT) {
+                recovery_outbox::append_ref_batch(&tx, &repo_id, batch, &[])?;
             }
             tx.execute(
                 "DELETE FROM shardline_hub_file_entries WHERE commit_sha IN (SELECT sha FROM shardline_hub_revisions WHERE repo_id = ?1) AND LENGTH(commit_sha) <> 16 AND NOT EXISTS (SELECT 1 FROM shardline_hub_revisions other WHERE other.sha = shardline_hub_file_entries.commit_sha AND other.repo_id <> ?1)",
@@ -1071,6 +1079,8 @@ impl LocalIndexStore {
             )?;
             let before = hub_ref_snapshot(&repo_id, &ref_name, current_ref.clone())?;
             let after = hub_ref_snapshot(&repo_id, &ref_name, Some(new_sha.clone()))?;
+            let recorded =
+                recorded_ref_change(&ref_name, current_ref.clone(), Some(new_sha.clone()));
             let (stored_evidence, evidence_was_missing) =
                 current_hub_ref_evidence(&tx, &repo_id, &ref_name, current_ref)?;
             let evidence = verify_and_append_snapshot_transition(stored_evidence, before, after)?.0;
@@ -1081,17 +1091,7 @@ impl LocalIndexStore {
             } else if let Some(event) = evidence.events().last() {
                 persist_reliability_event(&tx, event)?;
             }
-            recovery_outbox::append_ref_batch(
-                &tx,
-                &repo_id,
-                &[HubRefChange {
-                    ref_name: ref_name.clone(),
-                    expected_sha: parent_sha.clone(),
-                    new_sha: Some(new_sha.clone()),
-                    message: message.clone(),
-                }],
-                &manifest_refs,
-            )?;
+            recovery_outbox::append_ref_batch(&tx, &repo_id, recorded.as_slice(), &manifest_refs)?;
 
             let revision = tx.query_row(
                 "SELECT repo_id, ref_name, sha, parent_sha, message, created_at_unix_seconds
@@ -1970,6 +1970,12 @@ mod tests {
             verify(10).await,
             Err(crate::HubRecoveryError::IntegrityMismatch | crate::HubRecoveryError::Evidence(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn hub_shadow_records_the_complete_ref_lifecycle() {
+        let (_storage, store) = make_store();
+        crate::hub_recovery::lifecycle_tests::contract(&store).await;
     }
 
     #[tokio::test]

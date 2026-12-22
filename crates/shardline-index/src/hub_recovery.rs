@@ -7,6 +7,8 @@
 //! without an independently retained checkpoint pin. Isolated restore remains
 //! a separate gate.
 
+#[cfg(test)]
+pub(crate) mod lifecycle_tests;
 mod replay;
 pub use replay::{HubMetadataReplay, replay_hub_metadata};
 
@@ -455,6 +457,26 @@ pub(crate) fn make_checkpoint_source(
         .sort_by(|left, right| left.ref_name.cmp(&right.ref_name));
     validate_checkpoint_source(&source)?;
     Ok(source)
+}
+
+/// Refs recorded per event when a repository is deleted. Keeps the encoded
+/// event below its byte limit with maximum-length ref names and heads.
+pub(crate) const MAX_DELETED_REFS_PER_EVENT: usize = 1_000;
+
+/// Describes one ref transition by its actual heads. Publishing an unchanged
+/// head yields nothing because it is not a transition. The prior head is not
+/// the parent commit: a new branch has a parent but no prior head.
+pub(crate) fn recorded_ref_change(
+    ref_name: &str,
+    before: Option<String>,
+    after: Option<String>,
+) -> Option<HubRefChange> {
+    (before != after).then(|| HubRefChange {
+        ref_name: ref_name.to_owned(),
+        expected_sha: before,
+        new_sha: after,
+        message: String::new(),
+    })
 }
 
 /// Builds one canonical signed-evidence input for a complete SQL batch.
