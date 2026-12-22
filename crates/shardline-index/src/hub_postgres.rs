@@ -1375,6 +1375,27 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deleted_repository_name_can_be_reused() {
+        if std::env::var_os("DATABASE_URL").is_none() {
+            eprintln!("skipping Postgres repository reuse test: no DATABASE_URL");
+            return;
+        }
+        let pool = connect_postgres()
+            .await
+            .expect("configured PostgreSQL fixture must connect");
+        let store = make_store(pool);
+        let repo = "reuse/deleted-name";
+        for _ in 0..3 {
+            store.create_repo(HubRepoType::Model, repo, false).unwrap();
+            store
+                .create_revision(repo, Some(EMPTY_HUB_REVISION), "one", "main", "Commit")
+                .unwrap();
+            store.delete_repo(repo).unwrap();
+        }
+        assert!(store.get_repo(repo).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn postgres_shadow_outbox_is_domain_ordered() {
         use crate::hub::{HubRefBatchOutcome, HubRefChange};
         use crate::{HubRecoveryMode, HubRecoveryOutboxStore, put_hub_ref_archive_record};

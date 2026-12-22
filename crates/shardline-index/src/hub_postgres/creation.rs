@@ -4,7 +4,11 @@ use super::{
     persist_hub_ref_evidence, u64_to_i64,
 };
 use crate::hub::{HubCreationActor, HubCreationPolicy, HubRepo, HubRepoType};
-use shardline_reliability::{HubRefEvidenceLog, HubRefSnapshot};
+use crate::postgres::load_postgres_snapshot_evidence_for;
+use shardline_reliability::{
+    HubRefEvidenceLog, HubRefSnapshot, verify_and_append_snapshot_transition,
+    verify_or_repair_snapshot_evidence,
+};
 use sqlx::Row;
 
 #[cfg(test)]
@@ -34,11 +38,17 @@ pub(super) fn create(
         ).bind(name).bind(initial_sha).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO shardline_hub_refs(repo_id,ref_name,sha) VALUES ($1,'main',$2) ON CONFLICT(repo_id,ref_name) DO NOTHING")
             .bind(name).bind(initial_sha).execute(&mut *tx).await?;
-        let evidence = HubRefEvidenceLog::baseline(HubRefSnapshot::new(
-            name,
-            "main",
-            Some(initial_sha.to_owned()),
-        )?)?;
+        // Deletion keeps the ref's history. A repository recreated under the
+        // same name extends it; only a new name starts from a baseline.
+        let created = HubRefSnapshot::new(name, "main", Some(initial_sha.to_owned()))?;
+        let history = load_postgres_snapshot_evidence_for(&mut *tx, &created).await?;
+        let evidence = if history.events().is_empty() {
+            HubRefEvidenceLog::baseline(created)?
+        } else {
+            let absent = HubRefSnapshot::new(name, "main", None)?;
+            let history = verify_or_repair_snapshot_evidence(history, absent.clone())?.0;
+            verify_and_append_snapshot_transition(history, absent, created)?.0
+        };
         persist_hub_ref_evidence(&mut tx, &evidence).await?;
         tx.commit().await?;
         Ok(HubRepo {
