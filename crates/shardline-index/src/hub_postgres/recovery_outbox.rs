@@ -470,6 +470,16 @@ impl HubRecoveryOutboxStore for PostgresIndexStore {
             })?)
             .execute(&mut *tx)
             .await?;
+            // The new row anchors the chain, so archived predecessors are no
+            // longer read. The archive holds their signed receipts.
+            sqlx::query(
+                "DELETE FROM shardline_hub_recovery_outbox
+                 WHERE repo_id = $1 AND domain_sequence < $2 AND archived_at_unix_seconds IS NOT NULL",
+            )
+            .bind(&item.repository_id)
+            .bind(expected)
+            .execute(&mut *tx)
+            .await?;
             tx.commit().await
         }
         .await;

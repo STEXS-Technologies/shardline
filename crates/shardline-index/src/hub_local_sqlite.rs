@@ -1976,6 +1976,27 @@ mod tests {
     async fn hub_shadow_records_the_complete_ref_lifecycle() {
         let (_storage, store) = make_store();
         crate::hub_recovery::lifecycle_tests::contract(&store).await;
+        let connection = open_hub_connection(store.root()).unwrap();
+        let (rows, latest): (i64, i64) = connection
+            .query_row(
+                "SELECT count(*), max(domain_sequence) FROM shardline_hub_recovery_outbox",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((rows, latest), (1, 17), "only the chain anchor remains");
+        let plan: String = connection
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT repo_id FROM shardline_hub_recovery_sequences
+                 WHERE last_sequence > last_archived_sequence ORDER BY repo_id LIMIT 16",
+                [],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("shardline_hub_recovery_pending_sequences_idx"),
+            "{plan}"
+        );
     }
 
     #[tokio::test]

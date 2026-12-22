@@ -552,7 +552,7 @@ const SHARDLINE_MIGRATIONS: [DatabaseMigration; 35] = [
 // These tables extend frontend capabilities without changing the released
 // core ledger. Acceptance of predecessor frontend history is qualified
 // separately; this does not promise unrestricted old-binary restarts.
-const FRONTEND_MIGRATIONS: [DatabaseMigration; 11] = [
+const FRONTEND_MIGRATIONS: [DatabaseMigration; 12] = [
     DatabaseMigration {
         version: "20261021000000",
         name: "xet_file_identities",
@@ -620,6 +620,14 @@ const FRONTEND_MIGRATIONS: [DatabaseMigration; 11] = [
         name: "hub_recovery_outbox",
         up_sql: include_str!("../migrations/20261124000000_hub_recovery_outbox.up.sql"),
         down_sql: include_str!("../migrations/20261124000000_hub_recovery_outbox.down.sql"),
+    },
+    DatabaseMigration {
+        version: "20261222000000",
+        name: "hub_recovery_pending_sequences",
+        up_sql: include_str!("../migrations/20261222000000_hub_recovery_pending_sequences.up.sql"),
+        down_sql: include_str!(
+            "../migrations/20261222000000_hub_recovery_pending_sequences.down.sql"
+        ),
     },
 ];
 
@@ -2991,7 +2999,7 @@ mod tests {
     #[test]
     fn bundled_migrations_have_expected_count() {
         assert_eq!(bundled_database_migrations().len(), 35);
-        assert_eq!(super::FRONTEND_MIGRATIONS.len(), 11);
+        assert_eq!(super::FRONTEND_MIGRATIONS.len(), 12);
     }
 
     #[test]

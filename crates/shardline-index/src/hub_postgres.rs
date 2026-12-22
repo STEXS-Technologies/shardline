@@ -1414,6 +1414,14 @@ mod tests {
             .expect("configured PostgreSQL fixture must connect");
         let store = make_store(pool);
         crate::hub_recovery::lifecycle_tests::contract(&store).await;
+        let remaining: Vec<i64> = sqlx::query_scalar(
+            "SELECT domain_sequence FROM shardline_hub_recovery_outbox WHERE repo_id = $1",
+        )
+        .bind("lifecycle/contract")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(remaining, [17], "only the chain anchor remains");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -513,6 +513,14 @@ impl HubRecoveryOutboxStore for LocalIndexStore {
             if sequence_changed != 1 {
                 return Err(HubRecoveryError::SequenceGap);
             }
+            // The new row anchors the chain, so archived predecessors are no
+            // longer read. The archive holds their signed receipts.
+            tx.execute(
+                "DELETE FROM shardline_hub_recovery_outbox
+                 WHERE repo_id = ?1 AND domain_sequence < ?2 AND archived_at_unix_seconds IS NOT NULL",
+                rusqlite::params![item.repository_id, sequence],
+            )
+            .map_err(|error| HubRecoveryError::Outbox(error.to_string()))?;
             tx.commit()
                 .map_err(|error| HubRecoveryError::Outbox(error.to_string()))?;
             Ok(())

@@ -238,7 +238,7 @@ pub(crate) const LOCAL_SQLITE_MIGRATIONS: [LocalSqliteMigration; 34] = [
 // Additive frontend state has separate installation history, leaving the
 // released core ledger unchanged. Predecessor frontend-history acceptance is
 // qualified separately and does not promise unrestricted old-binary restarts.
-pub(super) const FRONTEND_MIGRATIONS: [LocalSqliteMigration; 11] = [
+pub(super) const FRONTEND_MIGRATIONS: [LocalSqliteMigration; 12] = [
     LocalSqliteMigration {
         version: "20261021000000",
         name: "xet_file_identities",
@@ -308,5 +308,15 @@ pub(super) const FRONTEND_MIGRATIONS: [LocalSqliteMigration; 11] = [
         name: "hub_recovery_outbox",
         up_sql: include_str!("../../migrations/20261124000000_hub_recovery_outbox.up.sql"),
         down_sql: include_str!("../../migrations/20261124000000_hub_recovery_outbox.down.sql"),
+    },
+    LocalSqliteMigration {
+        version: "20261222000000",
+        name: "hub_recovery_pending_sequences",
+        up_sql: include_str!(
+            "../../migrations/20261222000000_hub_recovery_pending_sequences.up.sql"
+        ),
+        down_sql: include_str!(
+            "../../migrations/20261222000000_hub_recovery_pending_sequences.down.sql"
+        ),
     },
 ];

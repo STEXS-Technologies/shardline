@@ -205,7 +205,9 @@ The integrated Hub slice uses an ordered SQL outbox, signed linked receipts, a
 bounded background worker, and immutable version manifests for NDJSON
 publications. The worker pages a bounded set of pending repositories, handles
 one next event per repository per pass, verifies archive bytes and predecessor
-identity, and marks an event only after verification. This is SHADOW evidence
+identity, and marks an event only after verification. SQL then keeps only the
+newest archived event per repository as the chain anchor, plus pending events.
+The archive is the only copy of earlier receipts. This is SHADOW evidence
 capture: an SQL commit can still precede its archive receipt, so normal
 publication acknowledgments remain backup dependent.
 
