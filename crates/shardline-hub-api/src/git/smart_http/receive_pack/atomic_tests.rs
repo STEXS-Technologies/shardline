@@ -499,3 +499,39 @@ async fn shadow_non_atomic_receive_pack_maps_public_git_parent_to_internal_revis
     .unwrap();
     assert_manifest_archive(&archive, reference, &manifest);
 }
+
+/// `git push --follow-tags` sends the branch and its annotated tags together.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn annotated_tag_is_refused_by_name_without_blocking_its_branch() {
+    const ZERO: &str = "0000000000000000000000000000000000000000";
+    let (_directory, state) = crate::git::smart_http::tests::make_hub_state();
+    state
+        .store
+        .create_repo(HubRepoType::Model, "atomic/http", false)
+        .unwrap();
+    let blob = create_blob_object(b"tagged");
+    let tree = create_tree_object(&[(0o100644, "file.txt", &blob.sha1())]);
+    let commit = create_commit_object(&tree.sha1(), None, "Test <t@example.com>", "Release");
+    let head = hex::encode(commit.sha1());
+    let tag = GitObject {
+        object_type: ObjectType::Tag,
+        data: format!(
+            "object {head}\ntype commit\ntag v1\ntagger Test <t@example.com> 0 +0000\n\nv1\n"
+        )
+        .into_bytes(),
+    };
+    let tag_id = hex::encode(tag.sha1());
+    let branch =
+        pktline::encode_line(&format!("{ZERO} {head} refs/heads/work\0report-status\n")).unwrap();
+    let annotated = pktline::encode_line(&format!("{ZERO} {tag_id} refs/tags/v1\n")).unwrap();
+    let mut request = format!("{branch}{annotated}0000").into_bytes();
+    request.extend_from_slice(&generate_pack(&[blob, tree, commit, tag]).unwrap());
+
+    let report = push(&state, request).await;
+    assert!(report.contains("ok refs/heads/work"), "{report}");
+    let refused = "ng refs/tags/v1 annotated tags are not supported; push a lightweight tag";
+    assert!(report.contains(refused), "{report}");
+    let resolve = |name| state.store.resolve_revision("atomic/http", name).unwrap();
+    assert_eq!(resolve("work"), Some(head));
+    assert_eq!(resolve("refs/tags/v1"), None);
+}

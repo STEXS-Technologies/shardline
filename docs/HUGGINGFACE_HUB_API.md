@@ -652,6 +652,14 @@ where the clone stops, as it does for a shallow clone of the same repository.
 Otherwise the affected refs are rejected with `shallow update not allowed`,
 because their history would be incomplete.
 
+Tags must point directly at a commit. Annotated tags (`git tag -a`, `git tag -s`)
+are rejected with `annotated tags are not supported`; the branches in the same
+push are still published unless the push is atomic.
+
+Each ref update in a push is recorded as one Hub revision whose parent is the
+previous head of that ref. Git clients still receive the complete commit graph,
+but the commits API does not list the commits in between.
+
 New Git pushes accept regular files and directories. Symlinks, submodules and
 other unsupported modes are rejected because Hub file metadata cannot represent
 them faithfully. Existing archived Git objects retain their original modes on

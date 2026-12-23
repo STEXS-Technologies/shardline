@@ -18,6 +18,8 @@ pub enum SmartHttpError {
     CommitNotFoundInPack(String),
     #[error("expected commit object for new SHA")]
     ExpectedCommitObject,
+    #[error("annotated tags are not supported; push a lightweight tag instead")]
+    AnnotatedTag,
     #[error("invalid tree SHA: {0}")]
     InvalidTreeSha(String),
     #[error("tree SHA must be 20 bytes")]

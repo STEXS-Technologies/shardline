@@ -453,8 +453,10 @@ fn prepare_push_objects(
         .get(&new_sha_arr)
         .ok_or_else(|| SmartHttpError::CommitNotFoundInPack(new_sha.to_owned()))?;
 
-    if commit_obj.object_type != ObjectType::Commit {
-        return Err(SmartHttpError::ExpectedCommitObject);
+    match commit_obj.object_type {
+        ObjectType::Commit => {}
+        ObjectType::Tag => return Err(SmartHttpError::AnnotatedTag),
+        ObjectType::Tree | ObjectType::Blob => return Err(SmartHttpError::ExpectedCommitObject),
     }
 
     // Parse commit to extract tree, parent, and message.
