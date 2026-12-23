@@ -36,3 +36,9 @@ introduced with StateChronicle/Penelope 0.2.0. It contains an immutable Custom
 checkpoint state, event, and signed commit for the bytes `report`, dated
 2026-10-11T00:00:00Z. Its public test seed is `[7; 32]` and its key identifier is
 `maintenance-fixture-key`. This fixture must not replace the historical inputs.
+
+`hub-archive-v1.json` freezes the exact bytes of two linked Hub ref archive
+records and one state checkpoint. It was generated at source commit
+`1fdb18f828943bbdef69a7e4344ee317553b2ee2` with StateChronicle and Penelope
+0.2.0 executing and their 0.1.0 types stored. The signing seed is the public
+test value `[11; 32]` and the key identifier is `hub-archive-fixture-key`.
