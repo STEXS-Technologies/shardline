@@ -107,14 +107,9 @@ fn native_publication_contains_real_custom_state_and_verified_event_state_roots(
 fn forged_roots_are_rejected_even_with_a_genuine_signature_over_the_forged_commit() {
     let (mut proof, key, key_id) = signed(MaintenanceArtifactKind::Fsck);
     proof.commit.body.next_state_root = statechronicle::core::digest::hash_bytes(b"forged state");
-    let seed = zeroize::Zeroizing::new(key.to_bytes());
-    let protocol_key = statechronicle_ed25519::SigningKey::from_bytes(&seed);
-    proof.commit = statechronicle::commit::sign::sign_commit(
-        &proof.commit.body,
-        &protocol_key,
-        key_id.clone(),
-    )
-    .unwrap();
+    proof.commit =
+        statechronicle::commit::sign::sign_commit(&proof.commit.body, &key, key_id.clone())
+            .unwrap();
     assert!(
         verify_maintenance_artifact(
             &proof,

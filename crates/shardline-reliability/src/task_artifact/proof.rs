@@ -167,7 +167,7 @@ fn materialize(
     Ok((intent, event, body))
 }
 
-/// Signs a bounded native artifact publication using the existing v2 key API.
+/// Signs a bounded native artifact publication with the deployment key.
 /// The host must have materialized and independently hashed the immutable bytes.
 /// # Errors
 /// Rejects invalid artifact state, serialization, commitment or signing failures.
@@ -178,9 +178,7 @@ pub fn sign_maintenance_artifact(
     key_id: KeyId,
 ) -> Result<MaintenanceArtifactProof, ReliabilityError> {
     let (_intent, event, body) = materialize(artifact, created_at)?;
-    let seed = zeroize::Zeroizing::new(key.to_bytes());
-    let protocol_key = statechronicle_ed25519::SigningKey::from_bytes(&seed);
-    let commit = sign_commit(&body, &protocol_key, key_id).map_err(failure)?;
+    let commit = sign_commit(&body, key, key_id).map_err(failure)?;
     Ok(MaintenanceArtifactProof {
         schema: PROOF_SCHEMA.to_owned(),
         artifact,
@@ -210,9 +208,7 @@ pub fn verify_maintenance_artifact(
     {
         return Err(ReliabilityError::OperationMismatch);
     }
-    let protocol_key =
-        statechronicle_ed25519::VerifyingKey::from_bytes(&key.to_bytes()).map_err(failure)?;
-    verify_commit(&proof.commit, &protocol_key).map_err(failure)?;
+    verify_commit(&proof.commit, key).map_err(failure)?;
     let (intent, event, body) = materialize(proof.artifact, proof.event.created_at)?;
     PROFILE
         .verify_transition(None, &intent, &proof.event)

@@ -23,7 +23,7 @@ The signing seed is the public test value `[7; 32]`; the key identifier is
 
 The integration tests reconstruct commitments with the upgraded dependencies,
 compare every stored field and signature, independently verify signatures with
-the public version-2 Ed25519 implementation, exercise envelopes without schema
+the Ed25519 implementation directly, exercise envelopes without schema
 markers, and reject root tampering, missing commitments, and row-key sequence
 rewrites. The fixture retains a hold on a future object key and absent mutable
 pointers to protect those existing state representations.

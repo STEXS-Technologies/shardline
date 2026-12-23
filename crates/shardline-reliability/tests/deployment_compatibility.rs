@@ -13,7 +13,7 @@ use shardline_reliability::{
     build_persisted_merkle_commit_with_previous, persisted_event_sequence, verify_lifecycle_chain,
     verify_persisted_event_merkle_chain_with_sequences, verify_state_transition_chain,
 };
-use statechronicle_domain_compat::intent::KeyId;
+use statechronicle::domain::intent::KeyId;
 
 #[derive(Deserialize)]
 struct HistoricalFixtures {
@@ -107,8 +107,8 @@ fn historical_deployment_evidence_preserves_commitments_and_signatures() {
                 "{} signature changed",
                 chain.name
             );
-            // Also verify with the public v2 key implementation, independently
-            // of StateChronicle's v3 verifier.
+            // Also verify the detached signature directly, without going
+            // through StateChronicle's verifier.
             let bytes = statechronicle::core::canonicalize::canonicalize(&signed.body).unwrap();
             let detached_signature = Signature::from_bytes(signed.signature.sig.as_bytes());
             key.verifying_key()

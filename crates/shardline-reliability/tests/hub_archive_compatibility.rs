@@ -56,26 +56,26 @@ fn frozen_archive_bytes_verify_and_are_reproduced_exactly() {
 
     // Signing the same evidence again must not change a stored byte. Receipts
     // are addressed by digest, so any difference would fork the archive.
-    let signed =
+    let same_genesis =
         HubRefBatchArchiveRecordV1::sign_with_key_id(genesis.event.clone(), &key, KEY_ID).unwrap();
     assert_eq!(
-        signed.canonical_bytes(&trusted).unwrap(),
+        same_genesis.canonical_bytes(&trusted).unwrap(),
         fixture.genesis.as_bytes()
     );
-    let signed = HubRefBatchArchiveRecordV1::sign_with_previous_with_key_id(
+    let same_next = HubRefBatchArchiveRecordV1::sign_with_previous_with_key_id(
         next.event, &key, KEY_ID, &anchor,
     )
     .unwrap();
     assert_eq!(
-        signed
+        same_next
             .canonical_bytes_with_previous(&trusted, &anchor)
             .unwrap(),
         fixture.next.as_bytes()
     );
-    let signed =
+    let same_checkpoint =
         HubRefStateCheckpointRecordV1::sign_with_key_id(checkpoint.state, &key, KEY_ID).unwrap();
     assert_eq!(
-        signed.canonical_bytes(&trusted).unwrap(),
+        same_checkpoint.canonical_bytes(&trusted).unwrap(),
         fixture.checkpoint.as_bytes()
     );
 

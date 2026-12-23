@@ -368,7 +368,7 @@ mod tests {
     use super::*;
     use crate::{HubRefBatchHead, HubRefBatchSnapshot, SnapshotEvidenceEvent};
     use ed25519_dalek::SigningKey;
-    use statechronicle_domain_compat::intent::KeyId;
+    use statechronicle::domain::intent::KeyId;
 
     fn event(
         sequence: u64,

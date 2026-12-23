@@ -288,6 +288,16 @@ unsupported. Inspect uncertain effects before intentionally starting a new run.
 See [durable maintenance](CLI.md#durable-maintenance-linux) for this optional workflow.
 Task history and PID observations grant no permission to retry or change data.
 
+## StateChronicle/Penelope 0.4.0 dependency upgrade
+
+This upgrade needs no migration, configuration change or key change. Existing
+signing keys, stored evidence and Hub recovery archives remain valid, and new
+records keep the same encoding, so older binaries can still read them.
+
+It removes the last use of `curve25519-dalek` 4, which RUSTSEC-2026-0620 affects.
+Only code that depends on the `shardline-reliability` Rust API must change; see
+[reliability architecture](RELIABILITY_ARCHITECTURE.md#incremental-dependency-upgrade).
+
 ## Roles And Upgrade Units
 
 `shardline serve` pins a process to a role:

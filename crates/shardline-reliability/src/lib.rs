@@ -5,7 +5,6 @@
 //! The implementation is split by responsibility; this root only declares
 //! modules and preserves the public compatibility surface through re-exports.
 
-mod compatibility;
 mod digest;
 mod durable;
 mod error;
@@ -29,7 +28,6 @@ mod provider_evidence;
 mod quarantine_evidence;
 mod repair_evidence;
 mod retention_evidence;
-mod runtime_merkle;
 mod s3_object_evidence;
 mod session_evidence;
 mod snapshot_event;
@@ -104,9 +102,9 @@ pub use operation::{
     OperationIdentity, OperationKind, ResumableSessionSnapshotDomain,
     resumable_session_snapshot_identity,
 };
+pub use penelope::domain::ContentDigest as PenelopeDigest;
 #[cfg(feature = "task-journal")]
 pub use penelope::executor::task::TaskSupervisor;
-pub use penelope_domain_compat::ContentDigest as PenelopeDigest;
 pub use persisted::{
     build_persisted_merkle_commit, build_persisted_merkle_commit_with_previous,
     persisted_event_identity, persisted_event_sequence, verify_persisted_event,
@@ -146,7 +144,7 @@ pub use snapshot_log::{
     verify_snapshot_evidence,
 };
 pub use state_snapshot::DigestSnapshot;
-pub use statechronicle_core_compat::digest::ContentDigest as StateChronicleDigest;
+pub use statechronicle::core::digest::ContentDigest as StateChronicleDigest;
 pub use states::{ResumableLifecycleState, UploadLifecycleState};
 #[cfg(feature = "task-journal")]
 pub use task_artifact::{

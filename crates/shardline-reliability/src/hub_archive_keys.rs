@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use statechronicle_domain_compat::{commit::Commit, signed::Signed};
+use statechronicle::domain::{commit::Commit, signed::Signed};
 
 use crate::{ReliabilityError, validate_hub_ref_archive_key_id};
 
@@ -43,7 +43,8 @@ impl HubArchiveTrustedKeys {
 
     pub(crate) fn verify(&self, commit: &Signed<Commit>) -> Result<(), ReliabilityError> {
         let key = self.key(commit.signature.key_id.as_str())?;
-        crate::compatibility::verify_commit_signature(commit, key)
+        statechronicle::commit::sign::verify_commit(commit, key)
+            .map_err(|error| ReliabilityError::Merkle(error.to_string()))
     }
 
     fn key(&self, key_id: &str) -> Result<&VerifyingKey, ReliabilityError> {

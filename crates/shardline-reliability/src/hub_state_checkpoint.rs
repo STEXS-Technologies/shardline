@@ -6,7 +6,7 @@
 
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
-use statechronicle_domain_compat::{commit::Commit, intent::KeyId, signed::Signed};
+use statechronicle::domain::{commit::Commit, intent::KeyId, signed::Signed};
 
 use crate::{
     EvidenceEventMetadata, HubArchiveTrustedKeys, HubRefBatchHead, OperationIdentity,
