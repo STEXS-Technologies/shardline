@@ -107,7 +107,7 @@ description = "Verify historical evidence, native profiles and durable task reco
 workspace = false
 dependencies = ["build-reliability-runtime-fixture"]
 command = "cargo"
-args = ["test", "-p", "shardline-reliability", "--all-features", "--locked", "--test", "deployment_compatibility", "--test", "native_profiles", "--test", "task_journal", "--test", "process_runtime", "--test", "task_artifact", "--test", "released_public_api", "${@}"]
+args = ["test", "-p", "shardline-reliability", "--all-features", "--locked", "--test", "deployment_compatibility", "--test", "native_profiles", "--test", "task_journal", "--test", "process_runtime", "--test", "task_artifact", "--test", "hub_archive_compatibility", "${@}"]
 
 [tasks.build-reliability-runtime-fixture]
 description = "Build the real child-process fixture for reliability runtime contracts"
